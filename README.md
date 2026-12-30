@@ -6,6 +6,12 @@
 - 识别引擎：[tinyasr](https://github.com/dkaraush/tinyasr)（模型来自 Hugging Face 的 [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)）
 - 音频解码与重采样：`symphonia` + `rubato`，不依赖外部 ffmpeg
 
+## 截图
+
+![工作台](docs/image/UI-01.webp)
+
+![设置页](docs/image/UI-02.webp)
+
 ## 功能
 
 - **音频导入**：按钮选择文件或直接拖进窗口，支持 wav / mp3 / m4a / aac / flac / ogg / opus / wma / mp4 / mov / mkv / webm。
@@ -14,7 +20,8 @@
 - **自动断句**：按句末标点、语音停顿和长度切成逐句字幕，输出统一为简体中文。
 - **导出**：SRT 字幕、TXT 纯文本（可选保留分段）、Markdown（带音频名 / 语言 / 时长头部），以及“复制全部文本”。
 - **模型管理**：设置页列出可用语言包与必需的人声检测模型（Silero VAD），支持下载、进度显示、删除；下载后自动解压为 `.tzf` / `.onnx`。
-- **系统托盘**：关闭窗口默认最小化到托盘（可在设置中关闭），单击托盘图标恢复窗口，右键菜单可退出。
+- **系统托盘**：可在设置中开启「关闭窗口时最小化到系统托盘」（默认关闭），单击托盘图标恢复窗口，右键菜单可退出。
+- **自绘标题栏**：窗口使用应用自绘的最小化、最大化 / 还原与关闭按钮，拖动标题栏空白处移动窗口。
 - **中文字体**：按平台自动选择微软雅黑 / 苹方 / Noto 等中文字体，避免方块乱码。
 
 ## 运行

@@ -42,7 +42,7 @@ pub struct Settings {
 
 impl Settings {
     pub fn new(cfg: Config) -> Self {
-        let minimize_to_tray = cfg.minimize_to_tray.unwrap_or(true);
+        let minimize_to_tray = cfg.minimize_to_tray.unwrap_or(false);
         let model_dir = cfg
             .model_dir
             .filter(|s| !s.trim().is_empty())
@@ -278,7 +278,7 @@ impl Settings {
                             .text_sm();
                         ui.text("开源协议：GPL-3.0-or-later").text_sm();
                         ui.row().gap(8).children(|ui| {
-                            if ui.button("GitHub 项目主页").link().clicked() {
+                            if ui.button("https://github.com/tabortao/HearInk").link().clicked() {
                                 open_url("https://github.com/tabortao/HearInk");
                             }
                         });
@@ -385,7 +385,9 @@ fn open_dir(dir: &Path) {
 
 fn open_url(url: &str) {
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    let _ = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(url).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]

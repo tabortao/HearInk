@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use std::sync::mpsc::{Receiver, channel};
+
 use cpui::{App, AppControl, Bitmap, ToastPosition, Ui, Waker, Window};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -12,6 +14,13 @@ use crate::ui::{self, Settings, Workbench, is_audio_path};
 enum Page {
     Workbench,
     Settings,
+}
+
+/// 托盘事件：由托盘回调线程转发，在 `update` 中处理。
+enum TrayEv {
+    Show,
+    Settings,
+    Quit,
 }
 
 pub struct HearInk {
@@ -25,6 +34,7 @@ pub struct HearInk {
     icon: Option<Bitmap>,
     tray: Option<TrayIcon>,
     tray_failed: bool,
+    tray_rx: Option<Receiver<TrayEv>>,
     hide_pending: bool,
 }
 
@@ -41,6 +51,7 @@ impl HearInk {
             icon,
             tray: None,
             tray_failed: false,
+            tray_rx: None,
             hide_pending: false,
         }
     }
@@ -56,15 +67,42 @@ impl HearInk {
         };
 
         let menu = Menu::new();
-        let show = MenuItem::with_id("show", "显示主窗口", true, None);
+        let show = MenuItem::with_id("show", "显示页面", true, None);
+        let settings = MenuItem::with_id("settings", "设置", true, None);
         let quit = MenuItem::with_id("quit", "退出", true, None);
         let _ = menu.append(&show);
+        let _ = menu.append(&settings);
         let _ = menu.append(&quit);
 
+        // tray-icon 设置了 handler 后就不再往 receiver 通道发事件，所以自己建一条通道转发。
+        let (tx, rx) = channel::<TrayEv>();
         let wake = waker.clone();
-        TrayIconEvent::set_event_handler(Some(move |_e: TrayIconEvent| wake.wake()));
+        let tray_tx = tx.clone();
+        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+            let click = matches!(
+                e,
+                TrayIconEvent::Click {
+                    button: tray_icon::MouseButton::Left,
+                    button_state: tray_icon::MouseButtonState::Up,
+                    ..
+                } | TrayIconEvent::DoubleClick { .. }
+            );
+            if click && tray_tx.send(TrayEv::Show).is_ok() {
+                wake.wake();
+            }
+        }));
         let wake = waker.clone();
-        MenuEvent::set_event_handler(Some(Arc::new(move |_e: MenuEvent| wake.wake())));
+        MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
+            let ev = match e.id().0.as_str() {
+                "show" => TrayEv::Show,
+                "settings" => TrayEv::Settings,
+                "quit" => TrayEv::Quit,
+                _ => return,
+            };
+            if tx.send(ev).is_ok() {
+                wake.wake();
+            }
+        })));
 
         match TrayIconBuilder::new()
             .with_menu(Box::new(menu))
@@ -75,6 +113,7 @@ impl HearInk {
         {
             Ok(tray) => {
                 self.tray = Some(tray);
+                self.tray_rx = Some(rx);
                 true
             }
             Err(_) => false,
@@ -86,6 +125,11 @@ impl App for HearInk {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         let waker = ui.waker();
         ui.set_toast_position(ToastPosition::TopRight);
+
+        if self.hide_pending {
+            self.hide_pending = false;
+            ui.hide_window();
+        }
 
         self.wb.poll();
         self.st.poll();
@@ -117,13 +161,25 @@ impl App for HearInk {
         let tabs = [(Page::Workbench, "工作台"), (Page::Settings, "设置")];
         let icon = self.icon.clone();
 
-        ui.column().w_fill().h_fill().p(16).gap(12).children(|ui| {
-            ui.row().w_fill().gap(12).children(|ui| {
+        ui.column().w_fill().h_fill().px(16).pb(16).pt(10).gap(12).children(|ui| {
+            let maximized = ui.window_maximized();
+            ui.row().w_fill().gap(8).items_center().drag_window().children(|ui| {
                 if let Some(bitmap) = &icon {
-                    ui.image(bitmap).size(28, 28);
+                    ui.image(bitmap).size(24, 24);
                 }
                 ui.heading("HearInk");
                 ui.tabs(&mut self.page, &tabs);
+                ui.spacer();
+                if ui.button("─").ghost().clicked() {
+                    ui.minimize_window();
+                }
+                let max_label = if maximized { "❐" } else { "□" };
+                if ui.button(max_label).ghost().clicked() {
+                    ui.set_window_maximized(!maximized);
+                }
+                if ui.button("✕").ghost().clicked() {
+                    ui.request_close();
+                }
             });
 
             match self.page {
@@ -153,35 +209,28 @@ impl App for HearInk {
             self.tray_failed = !self.init_tray(app.waker());
         }
 
-        // 左键单击 / 双击托盘图标：显示并聚焦主窗口
-        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-            let show = matches!(
-                ev,
-                TrayIconEvent::Click {
-                    button: tray_icon::MouseButton::Left,
-                    button_state: tray_icon::MouseButtonState::Up,
-                    ..
-                } | TrayIconEvent::DoubleClick { .. }
-            );
-            if show {
-                app.show_window(Window::MAIN);
-                app.focus_window(Window::MAIN);
-            }
-        }
-
-        // 托盘右键菜单
-        while let Ok(ev) = MenuEvent::receiver().try_recv() {
-            match ev.id().0.as_str() {
-                "show" => {
+        // 托盘图标点击与右键菜单
+        let events: Vec<TrayEv> = match &self.tray_rx {
+            Some(rx) => rx.try_iter().collect(),
+            None => Vec::new(),
+        };
+        for ev in events {
+            match ev {
+                TrayEv::Show => {
                     app.show_window(Window::MAIN);
                     app.focus_window(Window::MAIN);
                 }
-                "quit" => {
+                TrayEv::Settings => {
+                    self.page = Page::Settings;
+                    app.show_window(Window::MAIN);
+                    app.focus_window(Window::MAIN);
+                }
+                TrayEv::Quit => {
                     self.tray = None;
+                    self.tray_rx = None;
                     app.quit();
                     return;
                 }
-                _ => {}
             }
         }
 

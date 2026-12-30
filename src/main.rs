@@ -25,7 +25,8 @@ fn main() -> Result<(), cpui::Error> {
     let mut options = Options::new("HearInk")
         .size(1040, 720)
         .min_size(760, 520)
-        .locale(Locale::zh_cn());
+        .locale(Locale::zh_cn())
+        .decorations(false);
     for name in CJK_FONTS {
         options = options.font(FontSpec::Name((*name).to_string()));
     }
