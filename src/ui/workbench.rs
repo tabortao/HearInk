@@ -72,7 +72,7 @@ impl Workbench {
             audio: None,
             decoding: None,
             decode_rx: None,
-            lang: "zh".to_string(),
+            lang: "auto".to_string(),
             segments: Vec::new(),
             partial: None,
             detected_lang: None,

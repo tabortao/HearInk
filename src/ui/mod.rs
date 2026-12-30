@@ -1,5 +1,6 @@
 //! CPUI 界面：工作台与设置页，以及本地配置读写。
 
+pub mod about;
 pub mod settings;
 pub mod stats;
 pub mod workbench;
@@ -14,6 +15,18 @@ use std::path::{Path, PathBuf};
 pub const AUDIO_EXTS: &[&str] = &[
     "wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "wma", "mp4", "mov", "m4v", "mkv", "webm",
 ];
+
+/// 用系统默认浏览器打开网址（不弹出控制台窗口）。
+pub fn open_url(url: &str) {
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
 
 /// 用系统默认程序打开文件或网址（不弹出控制台窗口）。
 pub fn open_with_default(target: &Path) {
@@ -53,6 +66,8 @@ pub struct Config {
     pub minimize_to_tray: Option<bool>,
     /// 主题："light" / "dark"；为空跟随系统。
     pub theme: Option<String>,
+    /// 左侧栏是否折叠。
+    pub sidebar_collapsed: Option<bool>,
 }
 
 fn config_path() -> PathBuf {
@@ -74,7 +89,15 @@ pub fn load_config() -> Config {
         threads: v.get("threads").and_then(|t| t.as_u64()).map(|t| t as u32),
         minimize_to_tray: v.get("minimize_to_tray").and_then(|b| b.as_bool()),
         theme: v.get("theme").and_then(|t| t.as_str()).map(str::to_string),
+        sidebar_collapsed: v.get("sidebar_collapsed").and_then(|b| b.as_bool()),
     }
+}
+
+/// 只更新侧边栏折叠状态，其余配置保持不变。
+pub fn save_sidebar(collapsed: bool) {
+    let mut cfg = load_config();
+    cfg.sidebar_collapsed = Some(collapsed);
+    save_config(&cfg);
 }
 
 /// 只更新主题字段，其余配置保持不变。
@@ -94,8 +117,32 @@ pub fn save_config(cfg: &Config) {
         "threads": cfg.threads,
         "minimize_to_tray": cfg.minimize_to_tray,
         "theme": cfg.theme,
+        "sidebar_collapsed": cfg.sidebar_collapsed,
     });
     if let Ok(text) = serde_json::to_string_pretty(&v) {
         let _ = std::fs::write(path, text);
     }
+}
+
+/// 深色主题：把 cpui 默认的亮蓝强调色换成与深色背景协调的中性灰，按钮底色不再扎眼。
+pub fn dark_theme() -> cpui::Theme {
+    use cpui::Color;
+    let mut t = cpui::Theme::dark();
+    t.accent = Color::hex(0x3f3f46);
+    t.accent_hover = Color::hex(0x4c4c55);
+    t.accent_active = Color::hex(0x2f2f36);
+    t.accent_foreground = Color::hex(0xf4f4f5);
+    t.secondary = Color::hex(0x2a2a2e);
+    t.secondary_foreground = Color::hex(0xf4f4f5);
+    t.danger = Color::hex(0xb03a3a);
+    t.danger_hover = Color::hex(0xc24a4a);
+    t.danger_active = Color::hex(0x92302f);
+    t.danger_foreground = Color::hex(0xfafafa);
+    t.success = Color::hex(0x3f7f57);
+    t.success_foreground = Color::hex(0xf0fdf4);
+    t.warning = Color::hex(0x9a6b2f);
+    t.warning_foreground = Color::hex(0xfffbeb);
+    t.ring = Color::hex(0x71717a).alpha(0.45);
+    t.selection = Color::hex(0x52525b).alpha(0.55);
+    t
 }

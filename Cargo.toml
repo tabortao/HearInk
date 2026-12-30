@@ -1,6 +1,6 @@
 [package]
 name = "hearink"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "HearInk — 跨平台离线语音转文字 / 字幕生成工具"
 license = "GPL-3.0-or-later"

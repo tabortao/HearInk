@@ -6,7 +6,6 @@ use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const HF_REPO: &str = "TelegramMessenger/TinyASR";
 pub const HF_BASE: &str = "https://huggingface.co/TelegramMessenger/TinyASR";
 pub const LISTING_URL: &str =
     "https://huggingface.co/api/models/TelegramMessenger/TinyASR/tree/main/models?limit=1000";

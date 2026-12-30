@@ -1,4 +1,4 @@
-//! 设置页：语言模型下载管理、基础设置、关于。
+//! 设置页：语言模型下载管理、基础设置。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -152,6 +152,7 @@ impl Settings {
             threads: Some(self.threads),
             minimize_to_tray: Some(self.minimize_to_tray),
             theme: load_config().theme,
+        sidebar_collapsed: load_config().sidebar_collapsed,
         });
     }
 
@@ -269,37 +270,6 @@ impl Settings {
                     });
                 });
 
-                // —— 关于 ——
-                ui.card().w_fill().children(|ui| {
-                    ui.column().w_fill().gap(8).children(|ui| {
-                        ui.heading("关于");
-                        ui.text(format!("HearInk {}", env!("CARGO_PKG_VERSION")));
-                        ui.text("跨平台离线桌面语音转文字 / 字幕生成工具：本地推理，不上传音频。")
-                            .muted()
-                            .text_sm();
-                        ui.text("开源协议：GPL-3.0-or-later").text_sm();
-                        ui.row().gap(8).children(|ui| {
-                            if ui.button("https://github.com/tabortao/HearInk").link().clicked() {
-                                open_url("https://github.com/tabortao/HearInk");
-                            }
-                        });
-                        ui.text("致谢与核心开源组件").text_sm();
-                        ui.row().gap(8).children(|ui| {
-                            if ui.button("tinyasr").link().clicked() {
-                                open_url("https://github.com/dkaraush/tinyasr");
-                            }
-                            if ui.button("TinyASR 模型").link().clicked() {
-                                open_url(&format!("https://huggingface.co/{}", models::HF_REPO));
-                            }
-                            if ui.button("cpui").link().clicked() {
-                                open_url("https://github.com/DEEIX-AI/cpui");
-                            }
-                            if ui.button("Silero VAD").link().clicked() {
-                                open_url("https://github.com/snakers4/silero-vad");
-                            }
-                        });
-                    });
-                });
             });
         });
 
@@ -384,13 +354,3 @@ fn open_dir(dir: &Path) {
     let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
 }
 
-fn open_url(url: &str) {
-    #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", url])
-        .spawn();
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-}

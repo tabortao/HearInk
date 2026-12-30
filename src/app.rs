@@ -4,17 +4,18 @@ use std::sync::Arc;
 
 use std::sync::mpsc::{Receiver, channel};
 
-use cpui::{App, AppControl, Appearance, Bitmap, ToastPosition, Ui, Waker, Window};
+use cpui::{App, AppControl, Appearance, Bitmap, IconName, ToastPosition, Ui, Waker, Window};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use crate::ui::{self, Settings, Stats, Workbench, is_audio_path};
+use crate::ui::{self, Settings, Stats, Workbench, about, is_audio_path};
 
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
     Workbench,
     Settings,
     Stats,
+    About,
 }
 
 /// 托盘事件：由托盘回调线程转发，在 `update` 中处理。
@@ -41,6 +42,8 @@ pub struct HearInk {
     /// 主题："light" / "dark"；None 跟随系统。
     theme: Option<String>,
     theme_applied: bool,
+    /// 左侧栏是否折叠。
+    sidebar_collapsed: bool,
 }
 
 impl HearInk {
@@ -48,6 +51,7 @@ impl HearInk {
         let cfg = ui::load_config();
         let icon = Bitmap::from_png(include_bytes!("../assets/icon.png")).ok();
         let theme = cfg.theme.clone();
+        let sidebar_collapsed = cfg.sidebar_collapsed.unwrap_or(false);
         Self {
             page: Page::Workbench,
             wb: Workbench::new(),
@@ -62,6 +66,7 @@ impl HearInk {
             hide_pending: false,
             theme,
             theme_applied: false,
+            sidebar_collapsed,
         }
     }
 
@@ -178,58 +183,127 @@ impl App for HearInk {
             }
         }
 
-        let tabs = [
-            (Page::Workbench, "工作台"),
-            (Page::Settings, "设置"),
-            (Page::Stats, "统计"),
-        ];
         let icon = self.icon.clone();
         let mut toggle_theme = false;
+        let dark_now = ui.theme().is_dark();
+        let collapsed = self.sidebar_collapsed;
 
-        ui.column().w_fill().h_fill().px(16).pb(16).pt(10).gap(12).children(|ui| {
-            let maximized = ui.window_maximized();
-            ui.row().w_fill().gap(8).items_center().drag_window().children(|ui| {
-                if let Some(bitmap) = &icon {
-                    if ui
-                        .button("")
-                        .icon(bitmap)
-                        .ghost()
-                        .icon_only()
-                        .tooltip("点击切换浅色 / 深色主题")
-                        .clicked()
-                    {
-                        toggle_theme = true;
+        ui.row().w_fill().h_fill().children(|ui| {
+            // —— 左侧栏 ——
+            let side_w = if collapsed { 52.0 } else { 168.0 };
+            ui.column()
+                .w(side_w)
+                .h_fill()
+                .p(8)
+                .gap(4)
+                .children(|ui| {
+                    ui.row().gap(8).items_center().px(6).py(8).children(|ui| {
+                        if let Some(bitmap) = &icon {
+                            ui.image(bitmap).size(24, 24);
+                        }
+                        if !collapsed {
+                            ui.text("HearInk").font_weight(cpui::FontWeight(700)).text_size(17);
+                        }
+                    });
+                    let items: [(Page, &str, IconName); 4] = [
+                        (Page::Workbench, "工作台", IconName::Mic),
+                        (Page::Stats, "统计", IconName::Diagram),
+                        (Page::Settings, "设置", IconName::Settings),
+                        (Page::About, "关于", IconName::Info),
+                    ];
+                    for (page, label, icon_name) in items {
+                        let text = if collapsed { "" } else { label };
+                        ui.sidebar_item(&mut self.page, page, text).icon(icon_name);
                     }
-                }
-                ui.heading("HearInk");
-                ui.tabs(&mut self.page, &tabs);
-                ui.spacer();
-                if ui.button("─").ghost().clicked() {
-                    ui.minimize_window();
-                }
-                let max_label = if maximized { "❐" } else { "□" };
-                if ui.button(max_label).ghost().clicked() {
-                    ui.set_window_maximized(!maximized);
-                }
-                if ui.button("✕").ghost().clicked() {
-                    ui.request_close();
-                }
-            });
+                    ui.spacer();
+                    let footer = if collapsed {
+                        ui.column().w_fill().gap(2).items_center()
+                    } else {
+                        ui.row().w_fill().gap(6).justify_center()
+                    };
+                    footer.children(|ui| {
+                        let mut b = ui
+                            .button("")
+                            .icon(if dark_now { IconName::Sun } else { IconName::Moon })
+                            .icon_only()
+                            .tooltip("切换浅色 / 深色主题");
+                        b = b.ghost();
+                        if b.clicked() {
+                            toggle_theme = true;
+                        }
+                        let mut b = ui
+                            .button("")
+                            .icon(if collapsed {
+                                IconName::Sidebar
+                            } else {
+                                IconName::SidebarCollapsed
+                            })
+                            .icon_only()
+                            .tooltip(if collapsed { "展开侧边栏" } else { "折叠侧边栏" });
+                        b = b.ghost();
+                        if b.clicked() {
+                            self.sidebar_collapsed = !self.sidebar_collapsed;
+                            ui::save_sidebar(self.sidebar_collapsed);
+                        }
+                    });
+                });
 
-            match self.page {
-                Page::Workbench => {
-                    if let Some(file) = self.wb.view(ui, &self.st.model_dir, self.st.threads) {
-                        self.page = Page::Settings;
-                        self.st.start_download(&file, waker.clone());
+            // —— 右侧主区域 ——
+            ui.column()
+                .w_fill()
+                .h_fill()
+                .px(16)
+                .pb(16)
+                .pt(10)
+                .gap(12)
+                .children(|ui| {
+                    let maximized = ui.window_maximized();
+                    let title = match self.page {
+                        Page::Workbench => "工作台",
+                        Page::Settings => "设置",
+                        Page::Stats => "统计",
+                        Page::About => "关于",
+                    };
+                    ui.row()
+                        .w_fill()
+                        .gap(8)
+                        .items_center()
+                        .drag_window()
+                        .children(|ui| {
+                            ui.heading(title);
+                            ui.spacer();
+                            if ui.button("─").ghost().clicked() {
+                                ui.minimize_window();
+                            }
+                            let max_label = if maximized { "❐" } else { "□" };
+                            if ui.button(max_label).ghost().clicked() {
+                                ui.set_window_maximized(!maximized);
+                            }
+                            if ui.button("✕").ghost().clicked() {
+                                ui.request_close();
+                            }
+                        });
+
+                    match self.page {
+                        Page::Workbench => {
+                            if let Some(file) =
+                                self.wb.view(ui, &self.st.model_dir, self.st.threads)
+                            {
+                                self.page = Page::Settings;
+                                self.st.start_download(&file, waker.clone());
+                            }
+                        }
+                        Page::Settings => {
+                            self.st.view(ui, &waker);
+                        }
+                        Page::Stats => {
+                            self.stats.view(ui);
+                        }
+                        Page::About => {
+                            about::view(ui);
+                        }
                     }
-                }
-                Page::Settings => {
-                    self.st.view(ui, &waker);
-                }
-                Page::Stats => {
-                    self.stats.view(ui);
-                }
-            }
+                });
         });
 
         if toggle_theme {

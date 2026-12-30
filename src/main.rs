@@ -26,7 +26,8 @@ fn main() -> Result<(), cpui::Error> {
         .size(1040, 720)
         .min_size(760, 520)
         .locale(Locale::zh_cn())
-        .decorations(false);
+        .decorations(false)
+        .themes(cpui::Theme::light(), ui::dark_theme());
     for name in CJK_FONTS {
         options = options.font(FontSpec::Name((*name).to_string()));
     }
