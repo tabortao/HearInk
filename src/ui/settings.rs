@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use cpui::{Ui, Waker};
 
 use crate::models::{self, DlPhase, DlState, HfEntry, StatusMap};
-use crate::ui::{Config, default_model_dir, max_threads, save_config};
+use crate::ui::{Config, default_model_dir, load_config, max_threads, save_config};
 
 enum DlEvent {
     Done(String),
@@ -151,6 +151,7 @@ impl Settings {
             model_dir: Some(self.model_dir.display().to_string()),
             threads: Some(self.threads),
             minimize_to_tray: Some(self.minimize_to_tray),
+            theme: load_config().theme,
         });
     }
 

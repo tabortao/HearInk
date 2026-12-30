@@ -12,6 +12,7 @@ use crate::asr::decode;
 use crate::asr::{self, AsrMsg, AsrSink, SAMPLE_RATE, Segment};
 use crate::export::{self, MdMeta};
 use crate::models;
+use crate::ui::stats::DoneInfo;
 use crate::ui::{AUDIO_EXTS, is_audio_path};
 
 pub struct Audio {
@@ -59,6 +60,10 @@ pub struct Workbench {
     started_at: Option<Instant>,
     /// 最近一次识别的耗时（秒）。
     elapsed: Option<f32>,
+    /// 当前加载文件的路径，用于「播放原文件」。
+    path: Option<PathBuf>,
+    /// 刚完成的一次识别，交给应用写入统计数据。
+    pub done: Option<DoneInfo>,
 }
 
 impl Workbench {
@@ -84,6 +89,8 @@ impl Workbench {
             autostart: false,
             started_at: None,
             elapsed: None,
+            path: None,
+            done: None,
         }
     }
 
@@ -150,6 +157,29 @@ impl Workbench {
                         format_elapsed(secs)
                     );
                     notify_done("识别完成", &body);
+                    let name = self
+                        .audio
+                        .as_ref()
+                        .map(|a| a.name.clone())
+                        .unwrap_or_default();
+                    let duration = self.audio.as_ref().map(|a| a.duration).unwrap_or(self.total);
+                    let lang = self
+                        .detected_lang
+                        .clone()
+                        .unwrap_or_else(|| self.lang.clone());
+                    let chars: u64 = self
+                        .segments
+                        .iter()
+                        .map(|s| s.text.chars().count() as u64)
+                        .sum();
+                    self.done = Some(DoneInfo {
+                        name,
+                        lang,
+                        segments: self.segments.len() as u64,
+                        chars,
+                        duration,
+                        elapsed: secs,
+                    });
                     self.notice = Some((format!("识别完成，用时 {}", format_elapsed(secs)), false));
                 }
                 AsrMsg::Cancelled => {
@@ -191,6 +221,7 @@ impl Workbench {
             .unwrap_or_else(|| "transcript".to_string());
 
         self.audio = None;
+        self.path = Some(path.clone());
         self.segments.clear();
         self.partial = None;
         self.progress = 0.0;
@@ -356,12 +387,12 @@ impl Workbench {
         ui.column().w_fill().h_fill().gap(12).children(|ui| {
             // —— 音频导入 ——
             ui.row().w_fill().gap(10).children(|ui| {
-                if ui.button("选择音频文件").primary().clicked() {
+                if ui.button("选择音频 / 视频").primary().clicked() {
                     ui.show_file_dialog(
                         "pick_audio",
                         FileDialog::open_file()
-                            .title("选择音频文件")
-                            .filter("音频文件", AUDIO_EXTS),
+                            .title("选择音频或视频文件")
+                            .filter("音频 / 视频", AUDIO_EXTS),
                     );
                 }
                 let picked = ui
@@ -377,13 +408,18 @@ impl Workbench {
                             a.name,
                             export::display_ts(a.duration)
                         ));
+                        if ui.button("播放原文件").clicked() {
+                            if let Some(p) = &self.path {
+                                crate::ui::open_with_default(p);
+                            }
+                        }
                     }
                     (None, Some(name)) => {
                         ui.spinner();
                         ui.text(format!("正在解码 {name} …")).muted();
                     }
                     (None, None) => {
-                        ui.text("未选择音频，点击按钮或直接把音频文件拖进窗口").muted();
+                        ui.text("未选择音频或视频，点击按钮或直接把文件拖进窗口").muted();
                     }
                 }
             });

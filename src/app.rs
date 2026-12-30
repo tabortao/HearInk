@@ -4,16 +4,17 @@ use std::sync::Arc;
 
 use std::sync::mpsc::{Receiver, channel};
 
-use cpui::{App, AppControl, Bitmap, ToastPosition, Ui, Waker, Window};
+use cpui::{App, AppControl, Appearance, Bitmap, ToastPosition, Ui, Waker, Window};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use crate::ui::{self, Settings, Workbench, is_audio_path};
+use crate::ui::{self, Settings, Stats, Workbench, is_audio_path};
 
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
     Workbench,
     Settings,
+    Stats,
 }
 
 /// 托盘事件：由托盘回调线程转发，在 `update` 中处理。
@@ -27,6 +28,7 @@ pub struct HearInk {
     page: Page,
     wb: Workbench,
     st: Settings,
+    stats: Stats,
     toast: Option<(String, bool)>,
     initial: Option<std::path::PathBuf>,
 
@@ -36,16 +38,21 @@ pub struct HearInk {
     tray_failed: bool,
     tray_rx: Option<Receiver<TrayEv>>,
     hide_pending: bool,
+    /// 主题："light" / "dark"；None 跟随系统。
+    theme: Option<String>,
+    theme_applied: bool,
 }
 
 impl HearInk {
     pub fn new(initial: Option<std::path::PathBuf>) -> Self {
         let cfg = ui::load_config();
         let icon = Bitmap::from_png(include_bytes!("../assets/icon.png")).ok();
+        let theme = cfg.theme.clone();
         Self {
             page: Page::Workbench,
             wb: Workbench::new(),
             st: Settings::new(cfg),
+            stats: Stats::load(),
             toast: None,
             initial,
             icon,
@@ -53,6 +60,8 @@ impl HearInk {
             tray_failed: false,
             tray_rx: None,
             hide_pending: false,
+            theme,
+            theme_applied: false,
         }
     }
 
@@ -125,6 +134,14 @@ impl App for HearInk {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         let waker = ui.waker();
         ui.set_toast_position(ToastPosition::TopRight);
+        if !self.theme_applied {
+            self.theme_applied = true;
+            match self.theme.as_deref() {
+                Some("dark") => ui.set_appearance(Appearance::Dark),
+                Some("light") => ui.set_appearance(Appearance::Light),
+                _ => {}
+            }
+        }
 
         if self.hide_pending {
             self.hide_pending = false;
@@ -132,6 +149,9 @@ impl App for HearInk {
         }
 
         self.wb.poll();
+        if let Some(info) = self.wb.done.take() {
+            self.stats.record(&info);
+        }
         self.st.poll();
         if let Some(n) = self.st.notice.take() {
             self.toast = Some(n);
@@ -153,19 +173,33 @@ impl App for HearInk {
                     self.wb.load_file(path, waker.clone());
                 }
                 None => {
-                    self.toast = Some(("拖入的文件不是支持的音频格式".to_string(), true));
+                    self.toast = Some(("拖入的文件不是支持的音频 / 视频格式".to_string(), true));
                 }
             }
         }
 
-        let tabs = [(Page::Workbench, "工作台"), (Page::Settings, "设置")];
+        let tabs = [
+            (Page::Workbench, "工作台"),
+            (Page::Settings, "设置"),
+            (Page::Stats, "统计"),
+        ];
         let icon = self.icon.clone();
+        let mut toggle_theme = false;
 
         ui.column().w_fill().h_fill().px(16).pb(16).pt(10).gap(12).children(|ui| {
             let maximized = ui.window_maximized();
             ui.row().w_fill().gap(8).items_center().drag_window().children(|ui| {
                 if let Some(bitmap) = &icon {
-                    ui.image(bitmap).size(24, 24);
+                    if ui
+                        .button("")
+                        .icon(bitmap)
+                        .ghost()
+                        .icon_only()
+                        .tooltip("点击切换浅色 / 深色主题")
+                        .clicked()
+                    {
+                        toggle_theme = true;
+                    }
                 }
                 ui.heading("HearInk");
                 ui.tabs(&mut self.page, &tabs);
@@ -192,8 +226,23 @@ impl App for HearInk {
                 Page::Settings => {
                     self.st.view(ui, &waker);
                 }
+                Page::Stats => {
+                    self.stats.view(ui);
+                }
             }
         });
+
+        if toggle_theme {
+            let dark = ui.theme().is_dark();
+            let next = if dark { "light" } else { "dark" };
+            ui.set_appearance(if next == "dark" {
+                Appearance::Dark
+            } else {
+                Appearance::Light
+            });
+            self.theme = Some(next.to_string());
+            ui::save_theme(self.theme.as_deref());
+        }
 
         if let Some((msg, danger)) = self.toast.take() {
             if danger {
