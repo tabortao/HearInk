@@ -5,8 +5,8 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use cpui::Waker;
@@ -30,7 +30,7 @@ pub fn notify_running() -> bool {
     matches!(stream.read(&mut buf), Ok(n) if n >= 2 && &buf[..2] == b"ok")
 }
 
-/// 启动监听线程：每次收到 `show` 就把 `show_flag` 置为 true 并唤醒界面。
+/// 启动监听线程：每次收到请求就把 `show_flag` 置为 true 并唤醒界面。
 pub fn start_listener(show_flag: Arc<AtomicBool>, waker: Waker) {
     std::thread::spawn(move || {
         let Ok(listener) = TcpListener::bind(("127.0.0.1", PORT)) else {

@@ -75,12 +75,53 @@ cargo build --release
 2. 文件解码完成后自动开始识别，字幕会逐句出现在工作台。
 3. 识别结束后导出 SRT / TXT / Markdown，或复制全部文本。
 
-也可以在命令行启动时直接加载文件：
+### 命令行工具 hearink-cli
+
+如果只需要在终端批量转写、或想让脚本 / AI 直接调用，用不打开窗口的 `hearink-cli`：
 
 ```bash
-hearink path/to/audio.mp3
-hearink path/to/video.mp4
+# 转成纯文本打到 stdout
+hearink-cli demo.mp3
+
+# 导出 SRT，输出到文件
+hearink-cli -f srt -o demo.srt demo.mp3
+
+# 批量：把目录里的文件转成 JSON（结果写进 out/ 目录）
+hearink-cli --json -o out/ a.mp3 b.mp4
+
+# 手动指定语言，缺模型时自动下载
+hearink-cli -l zh --download lecture.m4a
 ```
+
+常用选项：
+
+| 选项 | 说明 |
+| --- | --- |
+| `-l, --lang <代码>` | 识别语言：`auto`（默认自动检测）、`zh`、`en`…… |
+| `-f, --format <格式>` | 输出格式：`txt`（默认）、`srt`、`md`、`json` |
+| `-o, --output <路径>` | 输出文件；多个输入时视为输出目录 |
+| `-j, --threads <N>` | 推理线程数 |
+| `--model-dir <目录>` | 模型目录（默认与桌面端相同） |
+| `--download` | 缺少模型时自动下载 |
+| `--json` | 输出 JSON；进度也以 JSON 行写入 stderr |
+| `-q, --quiet` | 不输出进度 |
+| `--list-models` / `--list-langs` | 查看语言包状态 / 支持的语种 |
+
+面向脚本的设计约定：**结果只走 stdout，进度和日志只走 stderr**，`--json` 的结构固定为：
+
+```json
+{
+  "ok": true,
+  "file": "demo.mp3",
+  "language": "zh",
+  "duration": 16.45,
+  "elapsed": 2.1,
+  "segments": [{ "start": 0.16, "end": 1.8, "text": "……" }],
+  "text": "全文"
+}
+```
+
+退出码：`0` 成功，`1` 失败，`2` 参数错误，`3` 缺少模型。
 
 配置与模型位置：
 
@@ -102,7 +143,9 @@ hearink path/to/video.mp4
 
 ```
 src/
-  main.rs        程序入口、窗口选项与中文字体
+  main.rs        桌面端入口、窗口选项与中文字体
+  lib.rs         核心库：GUI 与 CLI 共用
+  bin/hearink-cli.rs  命令行工具（批量转写 / JSON 输出 / 按需下载模型）
   app.rs         左侧导航、页面切换、Toast、系统托盘
   ui/            界面与状态：工作台、设置页、统计页、关于页、多语言、本地配置
   asr/           音频解码重采样（decode.rs）与 tinyasr 封装（mod.rs）

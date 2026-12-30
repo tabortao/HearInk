@@ -28,14 +28,17 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/hearink.exe "dist/HearInk-${{ github.ref_name }}-windows-x64.exe"
-          Compress-Archive -Path target/release/hearink.exe -DestinationPath "dist/HearInk-${{ github.ref_name }}-windows-x64.zip" -Force
+          Copy-Item target/release/hearink-cli.exe "dist/HearInk-CLI-${{ github.ref_name }}-windows-x64.exe"
+          Compress-Archive -Path target/release/hearink.exe, target/release/hearink-cli.exe -DestinationPath "dist/HearInk-${{ github.ref_name }}-windows-x64.zip" -Force
 
       - name: Upload artifact
         if: "!startsWith(github.ref, 'refs/tags/v')"
         uses: actions/upload-artifact@v4
         with:
           name: hearink-windows-x64
-          path: target/release/hearink.exe
+          path: |
+            target/release/hearink.exe
+            target/release/hearink-cli.exe
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')

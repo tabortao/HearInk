@@ -75,12 +75,27 @@ The binary is placed in `target/release/`.
 2. Recognition starts automatically once decoding finishes; subtitles appear sentence by sentence.
 3. When done, export SRT / TXT / Markdown or copy all text.
 
-You can also load a file directly from the command line:
+### CLI: hearink-cli
+
+For batch transcription in a terminal, or for scripts and AI agents, use `hearink-cli` (no window):
 
 ```bash
-hearink path/to/audio.mp3
-hearink path/to/video.mp4
+# Plain text to stdout
+hearink-cli demo.mp3
+
+# Export SRT to a file
+hearink-cli -f srt -o demo.srt demo.mp3
+
+# Batch: JSON results into the out/ directory
+hearink-cli --json -o out/ a.mp3 b.mp4
+
+# Force a language and auto-download missing models
+hearink-cli -l zh --download lecture.m4a
 ```
+
+Key options: `-l/--lang`, `-f/--format txt|srt|md|json`, `-o/--output`, `-j/--threads`, `--model-dir`, `--download`, `--json`, `-q/--quiet`, `--list-models`, `--list-langs`.
+
+Script-friendly contract: **results go to stdout, progress and logs go to stderr**. With `--json` the payload is `{ ok, file, language, duration, elapsed, segments[{start,end,text}], text }`. Exit codes: `0` ok, `1` failure, `2` bad usage, `3` missing model.
 
 Config and model locations:
 
@@ -102,7 +117,9 @@ Config and model locations:
 
 ```
 src/
-  main.rs        Entry point, window options and CJK fonts
+  main.rs        Desktop entry point, window options and CJK fonts
+  lib.rs         Core library shared by the GUI and CLI
+  bin/hearink-cli.rs  CLI tool (batch transcription, JSON output, on-demand model download)
   app.rs         Sidebar navigation, page switching, toasts, system tray
   ui/            UI and state: workbench, settings, statistics, about, i18n, local config
   asr/           Audio decoding / resampling (decode.rs) and tinyasr wrapper (mod.rs)

@@ -33,7 +33,6 @@ pub struct HearInk {
     st: Settings,
     stats: Stats,
     toast: Option<(String, bool)>,
-    initial: Option<std::path::PathBuf>,
 
     /// 窗口图标位图：标题栏左侧的软件图标 + 托盘图标共用。
     icon: Option<Bitmap>,
@@ -53,7 +52,7 @@ pub struct HearInk {
 }
 
 impl HearInk {
-    pub fn new(initial: Option<std::path::PathBuf>) -> Self {
+    pub fn new() -> Self {
         let cfg = ui::load_config();
         i18n::set_en(cfg.language.as_deref() == Some("en"));
         let icon = Bitmap::from_png(include_bytes!("../assets/icon.png")).ok();
@@ -65,7 +64,6 @@ impl HearInk {
             st: Settings::new(cfg),
             stats: Stats::load(),
             toast: None,
-            initial,
             icon,
             tray: None,
             tray_failed: false,
@@ -172,10 +170,6 @@ impl App for HearInk {
         }
         if let Some(n) = self.wb.notice.take() {
             self.toast = Some(n);
-        }
-
-        if let Some(path) = self.initial.take() {
-            self.wb.load_file(path, waker.clone());
         }
 
         // 拖入音频文件
