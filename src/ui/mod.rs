@@ -1,6 +1,7 @@
 //! CPUI 界面：工作台与设置页，以及本地配置读写。
 
 pub mod about;
+pub mod i18n;
 pub mod settings;
 pub mod stats;
 pub mod workbench;
@@ -68,6 +69,8 @@ pub struct Config {
     pub theme: Option<String>,
     /// 左侧栏是否折叠。
     pub sidebar_collapsed: Option<bool>,
+    /// 界面语言："zh" / "en"；为空为中文。
+    pub language: Option<String>,
 }
 
 fn config_path() -> PathBuf {
@@ -90,6 +93,7 @@ pub fn load_config() -> Config {
         minimize_to_tray: v.get("minimize_to_tray").and_then(|b| b.as_bool()),
         theme: v.get("theme").and_then(|t| t.as_str()).map(str::to_string),
         sidebar_collapsed: v.get("sidebar_collapsed").and_then(|b| b.as_bool()),
+        language: v.get("language").and_then(|l| l.as_str()).map(str::to_string),
     }
 }
 
@@ -107,6 +111,13 @@ pub fn save_theme(theme: Option<&str>) {
     save_config(&cfg);
 }
 
+/// 只更新界面语言字段，其余配置保持不变。
+pub fn save_language(lang: &str) {
+    let mut cfg = load_config();
+    cfg.language = Some(lang.to_string());
+    save_config(&cfg);
+}
+
 pub fn save_config(cfg: &Config) {
     let path = config_path();
     if let Some(parent) = path.parent() {
@@ -118,6 +129,7 @@ pub fn save_config(cfg: &Config) {
         "minimize_to_tray": cfg.minimize_to_tray,
         "theme": cfg.theme,
         "sidebar_collapsed": cfg.sidebar_collapsed,
+        "language": cfg.language,
     });
     if let Ok(text) = serde_json::to_string_pretty(&v) {
         let _ = std::fs::write(path, text);

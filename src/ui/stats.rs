@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use cpui::{Color, Date, FontWeight, Gradient, Ui};
 
+use crate::ui::i18n::{t, tr};
+
 /// 一次识别完成后的统计记录。
 pub struct DoneInfo {
     pub name: String,
@@ -164,7 +166,7 @@ impl Stats {
         self.duration += info.duration as f64;
         self.asr_secs += info.elapsed as f64;
         let lang = if info.lang.is_empty() {
-            "未知".to_string()
+            tr("未知")
         } else {
             info.lang.clone()
         };
@@ -231,23 +233,25 @@ impl Stats {
                     Color::hex(hero_b),
                 ))
                 .children(|ui| {
-                    ui.text("数据总览")
+                    ui.text(tr("数据总览"))
                         .text_size(20)
                         .font_weight(FontWeight(700))
                         .text_color(Color::hex(on_hero));
-                    ui.text(format!(
+                    ui.text(t(
                         "已识别 {} 个文件 · 累计 {} 字 · 总时长 {}",
-                        self.files,
-                        self.chars,
-                        crate::export::display_ts(self.duration as f32)
+                        &[
+                            &self.files.to_string(),
+                            &self.chars.to_string(),
+                            &crate::export::display_ts(self.duration as f32),
+                        ],
                     ))
                     .text_color(Color::hex(on_hero_soft));
                     ui.row().gap(28).children(|ui| {
                         for (label, value) in [
-                            ("识别文件", self.files.to_string()),
-                            ("识别字数", self.chars.to_string()),
-                            ("字幕片段", self.segments.to_string()),
-                            ("识别用时", crate::ui::workbench::format_elapsed(self.asr_secs as f32)),
+                            (tr("识别文件"), self.files.to_string()),
+                            (tr("识别字数"), self.chars.to_string()),
+                            (tr("字幕片段"), self.segments.to_string()),
+                            (tr("识别用时"), crate::ui::workbench::format_elapsed(self.asr_secs as f32)),
                         ] {
                             ui.column().gap(2).children(|ui| {
                                 ui.text(label)
@@ -275,21 +279,21 @@ impl Stats {
                     0.0
                 };
                 for (title, value, hint) in [
-                    ("平均识别速度", speed, "音频时长 / 识别用时"),
-                    ("平均音频时长", crate::export::display_ts(avg), "每个文件的平均长度"),
+                    (tr("平均识别速度"), speed, tr("音频时长 / 识别用时")),
+                    (tr("平均音频时长"), crate::export::display_ts(avg), tr("每个文件的平均长度")),
                     (
-                        "平均字数",
+                        tr("平均字数"),
                         if self.files > 0 {
                             (self.chars / self.files).to_string()
                         } else {
                             "0".to_string()
                         },
-                        "每个文件的平均字数",
+                        tr("每个文件的平均字数"),
                     ),
                     (
-                        "涉及语种",
+                        tr("涉及语种"),
                         self.langs.len().to_string(),
-                        "已识别的不同语言",
+                        tr("已识别的不同语言"),
                     ),
                 ] {
                     ui.column()
@@ -316,7 +320,7 @@ impl Stats {
                 .bg_surface()
                 .bordered()
                 .children(|ui| {
-                    ui.text("最近 7 天识别字数")
+                    ui.text(tr("最近 7 天识别字数"))
                         .font_weight(FontWeight(600));
                     let today = Date::today();
                     let keys: Vec<(String, String, u64)> = (-6..=0)
@@ -369,21 +373,25 @@ impl Stats {
                     .bg_surface()
                     .bordered()
                     .children(|ui| {
-                        ui.text("语言分布").font_weight(FontWeight(600));
+                        ui.text(tr("语言分布")).font_weight(FontWeight(600));
                         if self.langs.is_empty() {
-                            ui.text("还没有识别记录").muted().text_sm();
+                            ui.text(tr("还没有识别记录")).muted().text_sm();
                         }
                         let total: u64 = self.langs.values().sum::<u64>().max(1);
                         let mut list: Vec<(&String, &u64)> = self.langs.iter().collect();
                         list.sort_by(|a, b| b.1.cmp(a.1));
                         for (code, n) in list {
                             let label = crate::models::code_name(code)
-                                .map(|name| format!("{name}（{code}）"))
+                                .map(|name| tr("{name}（{code}）").replace("{name}", name).replace("{code}", code))
                                 .unwrap_or_else(|| code.clone());
                             ui.column().gap(4).children(|ui| {
                                 ui.row().w_fill().justify_between().children(|ui| {
                                     ui.text(label).text_sm();
-                                    ui.text(format!("{n} 次 · {:.0}%", *n as f64 * 100.0 / total as f64))
+                                    ui.text(if crate::ui::i18n::is_en() {
+                                        format!("{} × · {:.0}%", n, *n as f64 * 100.0 / total as f64)
+                                    } else {
+                                        format!("{n} 次 · {:.0}%", *n as f64 * 100.0 / total as f64)
+                                    })
                                         .text_sm()
                                         .muted();
                                 });
@@ -400,20 +408,22 @@ impl Stats {
                     .bg_surface()
                     .bordered()
                     .children(|ui| {
-                        ui.text("最近识别").font_weight(FontWeight(600));
+                        ui.text(tr("最近识别")).font_weight(FontWeight(600));
                         if self.history.is_empty() {
-                            ui.text("完成一次识别后会出现在这里").muted().text_sm();
+                            ui.text(tr("完成一次识别后会出现在这里")).muted().text_sm();
                         }
                         for r in self.history.iter().take(8) {
                             ui.column().gap(2).children(|ui| {
                                 ui.text(&r.name).text_sm().font_weight(FontWeight(500));
-                                ui.text(format!(
+                                ui.text(t(
                                     "{} · {} 段 · {} 字 · 音频 {} · 用时 {}",
-                                    r.when,
-                                    r.segments,
-                                    r.chars,
-                                    crate::export::display_ts(r.duration),
-                                    crate::ui::workbench::format_elapsed(r.elapsed)
+                                    &[
+                                        &r.when,
+                                        &r.segments.to_string(),
+                                        &r.chars.to_string(),
+                                        &crate::export::display_ts(r.duration),
+                                        &crate::ui::workbench::format_elapsed(r.elapsed),
+                                    ],
                                 ))
                                 .text_sm()
                                 .muted();
@@ -424,7 +434,7 @@ impl Stats {
 
             ui.row().w_fill().justify_end().children(|ui| {
                 if ui
-                    .button("清空统计数据")
+                    .button(tr("清空统计数据"))
                     .danger()
                     .disabled(self.files == 0)
                     .clicked()

@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use cpui::{Ui, Waker};
 
 use crate::models::{self, DlPhase, DlState, HfEntry, StatusMap};
+use crate::ui::i18n::{t, tr};
 use crate::ui::{Config, default_model_dir, load_config, max_threads, save_config};
 
 enum DlEvent {
@@ -73,10 +74,10 @@ impl Settings {
             match ev {
                 DlEvent::Done(f) => {
                     self.notice =
-                        Some((format!("{} 已下载并解压完成", models::final_name(&f)), false));
+                        Some((t("{} 已下载并解压完成", &[&models::final_name(&f)]), false));
                 }
                 DlEvent::Failed(f, e) => {
-                    self.notice = Some((format!("{} 下载失败：{e}", models::final_name(&f)), true));
+                    self.notice = Some((tr("{} 下载失败：{e}").replace("{}", &models::final_name(&f)).replace("{e}", &e), true));
                 }
             }
         }
@@ -152,7 +153,8 @@ impl Settings {
             threads: Some(self.threads),
             minimize_to_tray: Some(self.minimize_to_tray),
             theme: load_config().theme,
-        sidebar_collapsed: load_config().sidebar_collapsed,
+            sidebar_collapsed: load_config().sidebar_collapsed,
+            language: load_config().language,
         });
     }
 
@@ -176,19 +178,19 @@ impl Settings {
                 // —— 语言模型 ——
                 ui.card().w_fill().children(|ui| {
                     ui.column().w_fill().gap(10).children(|ui| {
-                        ui.heading("语言模型");
-                        ui.text(
+                        ui.heading(tr("语言模型"));
+                        ui.text(tr(
                             "模型来自 Hugging Face 仓库 TelegramMessenger/TinyASR 的 models/ 目录，下载完成后自动解压为 .tzf / .onnx。",
-                        )
+                        ))
                         .muted()
                         .text_sm();
                         ui.row().gap(8).children(|ui| {
-                            if ui.button("刷新列表").disabled(self.listing_loading).clicked() {
+                            if ui.button(tr("刷新列表")).disabled(self.listing_loading).clicked() {
                                 refresh = true;
                             }
                             if self.listing_loading {
                                 ui.spinner();
-                                ui.text("正在获取模型列表…").muted().text_sm();
+                                ui.text(tr("正在获取模型列表…")).muted().text_sm();
                             }
                             if let Some(e) = &self.listing_error {
                                 ui.text(e).muted().text_sm();
@@ -207,8 +209,8 @@ impl Settings {
                                             ui.text(&row.sub).muted().text_sm();
                                         });
                                         if ready {
-                                            ui.badge("已就绪").success();
-                                            if ui.button("删除").small().danger().clicked() {
+                                            ui.badge(tr("已就绪")).success();
+                                            if ui.button(tr("删除")).small().danger().clicked() {
                                                 to_delete.push(row.file.clone());
                                             }
                                         } else if let Some(st) = state {
@@ -227,17 +229,17 @@ impl Settings {
                                                 }
                                                 DlPhase::Extracting => {
                                                     ui.spinner();
-                                                    ui.text("正在解压…").text_sm();
+                                                    ui.text(tr("正在解压…")).text_sm();
                                                 }
                                                 DlPhase::Failed(e) => {
-                                                    ui.badge("失败").danger();
+                                                    ui.badge(tr("失败")).danger();
                                                     ui.text(e.clone()).muted().text_sm();
-                                                    if ui.button("重试").small().clicked() {
+                                                    if ui.button(tr("重试")).small().clicked() {
                                                         to_download.push(row.file.clone());
                                                     }
                                                 }
                                             }
-                                        } else if ui.button("下载").small().primary().clicked() {
+                                        } else if ui.button(tr("下载")).small().primary().clicked() {
                                             to_download.push(row.file.clone());
                                         }
                                     });
@@ -250,23 +252,23 @@ impl Settings {
                 // —— 基础设置 ——
                 ui.card().w_fill().children(|ui| {
                     ui.column().w_fill().gap(10).children(|ui| {
-                        ui.heading("基础设置");
-                        ui.text("模型存储目录").text_sm();
+                        ui.heading(tr("基础设置"));
+                        ui.text(tr("模型存储目录")).text_sm();
                         ui.row().w_fill().gap(8).children(|ui| {
                             ui.text_input(&mut self.model_dir_input);
-                            if ui.button("应用").clicked() {
+                            if ui.button(tr("应用")).clicked() {
                                 apply_dir = true;
                             }
-                            if ui.button("打开模型目录").clicked() {
+                            if ui.button(tr("打开模型目录")).clicked() {
                                 open_dir(&self.model_dir);
                             }
                         });
                         ui.row().gap(8).children(|ui| {
-                            ui.text("推理线程数");
+                            ui.text(tr("推理线程数"));
                             ui.number_input(&mut self.threads, 1..=max_t);
-                            ui.text(format!("范围 1 – {max_t}，默认 4")).muted().text_sm();
+                            ui.text(tr("范围 1 – {max_t}，默认 4").replace("{max_t}", &max_t.to_string())).muted().text_sm();
                         });
-                        ui.checkbox(&mut self.minimize_to_tray, "关闭窗口时最小化到系统托盘");
+                        ui.checkbox(&mut self.minimize_to_tray, tr("关闭窗口时最小化到系统托盘"));
                     });
                 });
 
@@ -276,16 +278,16 @@ impl Settings {
         if apply_dir {
             let trimmed = self.model_dir_input.trim().to_string();
             if trimmed.is_empty() {
-                self.notice = Some(("模型目录不能为空。".to_string(), true));
+                self.notice = Some((tr("模型目录不能为空。"), true));
             } else {
                 let path = PathBuf::from(&trimmed);
                 if let Err(e) = std::fs::create_dir_all(&path) {
-                    self.notice = Some((format!("无法创建目录：{e}"), true));
+                    self.notice = Some((tr("无法创建目录：{e}").replace("{e}", &e.to_string()), true));
                 } else {
                     self.model_dir = path;
                     self.model_dir_input = self.model_dir.display().to_string();
                     self.save_settings();
-                    self.notice = Some(("模型目录已更新".to_string(), false));
+                    self.notice = Some((tr("模型目录已更新"), false));
                 }
             }
         }
@@ -302,7 +304,7 @@ impl Settings {
         for file in to_delete {
             models::delete_model(&self.model_dir, &file);
             self.status.lock().unwrap().remove(&file);
-            self.notice = Some((format!("已删除 {}", models::final_name(&file)), false));
+            self.notice = Some((t("已删除 {}", &[&models::final_name(&file)]), false));
         }
         for file in to_download {
             self.start_download(&file, waker.clone());
@@ -319,12 +321,12 @@ impl Settings {
         };
         rows.push(Row {
             file: models::VAD_FILE.to_string(),
-            title: "Silero VAD（语音活动检测，必需）".to_string(),
+            title: tr("Silero VAD（语音活动检测，必需）"),
             sub: format!("{}{}", models::VAD_FINAL, size_of(models::VAD_FILE)),
         });
         rows.push(Row {
             file: models::LID_FILE.to_string(),
-            title: "tinylid（语种自动检测，选择「自动检测」时需要）".to_string(),
+            title: tr("tinylid（语种自动检测，选择「自动检测」时需要）"),
             sub: format!("{}{}", models::LID_FINAL, size_of(models::LID_FILE)),
         });
         for pack in models::PACKS {

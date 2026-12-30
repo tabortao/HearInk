@@ -13,6 +13,7 @@ use crate::asr::{self, AsrMsg, AsrSink, SAMPLE_RATE, Segment};
 use crate::export::{self, MdMeta};
 use crate::models;
 use crate::ui::stats::DoneInfo;
+use crate::ui::i18n::{t, tr};
 use crate::ui::{AUDIO_EXTS, is_audio_path};
 
 pub struct Audio {
@@ -151,12 +152,10 @@ impl Workbench {
                         .map(|t| t.elapsed().as_secs_f32())
                         .unwrap_or(0.0);
                     self.elapsed = Some(secs);
-                    let body = format!(
-                        "共 {} 段字幕，用时 {}",
-                        self.segments.len(),
-                        format_elapsed(secs)
-                    );
-                    notify_done("识别完成", &body);
+                    let count = self.segments.len().to_string();
+                    let elapsed = format_elapsed(secs);
+                    let body = t("共 {} 段字幕，用时 {}", &[&count, &elapsed]);
+                    notify_done(&tr("识别完成"), &body);
                     let name = self
                         .audio
                         .as_ref()
@@ -180,7 +179,7 @@ impl Workbench {
                         duration,
                         elapsed: secs,
                     });
-                    self.notice = Some((format!("识别完成，用时 {}", format_elapsed(secs)), false));
+                    self.notice = Some((t("识别完成，用时 {}", &[&elapsed]), false));
                 }
                 AsrMsg::Cancelled => {
                     self.state = AsrState::Cancelled;
@@ -203,11 +202,11 @@ impl Workbench {
     /// 在后台线程解码音频并重采样为 16 kHz 单声道 f32。
     pub fn load_file(&mut self, path: PathBuf, waker: Waker) {
         if matches!(self.state, AsrState::Running) {
-            self.error = Some("正在识别中，请先停止再更换音频。".to_string());
+            self.error = Some(tr("正在识别中，请先停止再更换音频。"));
             return;
         }
         if !is_audio_path(&path) {
-            self.error = Some(format!("不支持的音频格式：{}", path.display()));
+            self.error = Some(t("不支持的音频格式：{}", &[&path.display().to_string()]));
             return;
         }
         self.error = None;
@@ -246,27 +245,24 @@ impl Workbench {
     /// 启动后台识别线程。
     pub fn start(&mut self, model_dir: &Path, threads: u32, waker: Waker) -> Result<(), String> {
         let Some(audio) = &self.audio else {
-            return Err("请先选择音频文件。".to_string());
+            return Err(tr("请先选择音频文件。"));
         };
         let lang = self.lang.clone();
         let vad = model_dir.join(models::VAD_FINAL);
         if lang == "auto" {
             if !model_dir.join(models::LID_FINAL).exists() {
-                return Err(format!(
-                    "缺少 {}（语言自动检测模型），请先在设置页下载。",
-                    models::LID_FINAL
-                ));
+                return Err(t("缺少 {}（语言自动检测模型），请先在设置页下载。", &[models::LID_FINAL]));
             }
         } else {
             let model_file = models::model_for_code(&lang)
-                .ok_or_else(|| format!("没有找到语种 {lang} 对应的模型包。"))?;
+                .ok_or_else(|| tr("没有找到语种 {lang} 对应的模型包。").replace("{lang}", &lang))?;
             let model_name = models::final_name(model_file);
             if !model_dir.join(model_name).exists() {
-                return Err(format!("缺少语言模型 {model_name}，请先在设置页下载。"));
+                return Err(tr("缺少语言模型 {model_name}，请先在设置页下载。").replace("{model_name}", model_name));
             }
         }
         if !vad.exists() {
-            return Err("缺少 silero_vad.onnx，请先在设置页下载。".to_string());
+            return Err(tr("缺少 silero_vad.onnx，请先在设置页下载。"));
         }
 
         self.segments.clear();
@@ -299,9 +295,9 @@ impl Workbench {
 
     fn lang_options(&self, model_dir: &Path) -> Vec<(String, String)> {
         let mut opts: Vec<(String, String)> = vec![
-            ("auto".to_string(), "自动检测".to_string()),
-            ("zh".to_string(), "汉语（zh）".to_string()),
-            ("en".to_string(), "英语（en）".to_string()),
+            ("auto".to_string(), tr("自动检测")),
+            ("zh".to_string(), tr("汉语（zh）")),
+            ("en".to_string(), tr("英语（en）")),
         ];
         let push = |code: &str, opts: &mut Vec<(String, String)>| {
             if opts.iter().any(|(c, _)| c == code) {
@@ -350,10 +346,10 @@ impl Workbench {
         };
         match std::fs::write(path, content) {
             Ok(()) => {
-                self.notice = Some((format!("已导出：{}", path.display()), false));
+                self.notice = Some((t("已导出：{}", &[&path.display().to_string()]), false));
             }
             Err(e) => {
-                self.notice = Some((format!("导出失败：{e}"), true));
+                self.notice = Some((tr("导出失败：{e}").replace("{e}", &e.to_string()), true));
             }
         }
     }
@@ -387,12 +383,12 @@ impl Workbench {
         ui.column().w_fill().h_fill().gap(12).children(|ui| {
             // —— 音频导入 ——
             ui.row().w_fill().gap(10).children(|ui| {
-                if ui.button("选择音频 / 视频").primary().clicked() {
+                if ui.button(tr("选择音频 / 视频")).primary().clicked() {
                     ui.show_file_dialog(
                         "pick_audio",
                         FileDialog::open_file()
-                            .title("选择音频或视频文件")
-                            .filter("音频 / 视频", AUDIO_EXTS),
+                            .title(tr("选择音频或视频文件"))
+                            .filter(&tr("音频 / 视频"), AUDIO_EXTS),
                     );
                 }
                 let picked = ui
@@ -408,7 +404,7 @@ impl Workbench {
                             a.name,
                             export::display_ts(a.duration)
                         ));
-                        if ui.button("播放原文件").clicked() {
+                        if ui.button(tr("播放原文件")).clicked() {
                             if let Some(p) = &self.path {
                                 crate::ui::open_with_default(p);
                             }
@@ -416,31 +412,31 @@ impl Workbench {
                     }
                     (None, Some(name)) => {
                         ui.spinner();
-                        ui.text(format!("正在解码 {name} …")).muted();
+                        ui.text(tr("正在解码 {} …").replace("{}", &name)).muted();
                     }
                     (None, None) => {
-                        ui.text("未选择音频或视频，点击按钮或直接把文件拖进窗口").muted();
+                        ui.text(tr("未选择音频或视频，点击按钮或直接把文件拖进窗口")).muted();
                     }
                 }
             });
 
             // —— 语言与操作 ——
             ui.row().w_fill().gap(10).children(|ui| {
-                ui.text("识别语言");
+                ui.text(tr("识别语言"));
                 ui.select(&mut self.lang, &lang_opts).w(240);
                 if ui
-                    .button("开始识别")
+                    .button(tr("开始识别"))
                     .primary()
                     .disabled(running || self.audio.is_none())
                     .clicked()
                 {
                     start = true;
                 }
-                if ui.button("停止").danger().disabled(!running).clicked() {
+                if ui.button(tr("停止")).danger().disabled(!running).clicked() {
                     cancel = true;
                 }
                 if ui
-                    .button("清空结果")
+                    .button(tr("清空结果"))
                     .disabled(running || (self.segments.is_empty() && self.partial.is_none()))
                     .clicked()
                 {
@@ -451,10 +447,10 @@ impl Workbench {
             // —— 模型缺失提示 ——
             if !model_ok || !vad_ok {
                 let missing = if !model_ok { model_final.clone() } else { models::VAD_FINAL.to_string() };
-                ui.alert(format!("缺少 {missing}，需要先下载模型才能开始识别。"))
+                ui.alert(tr("缺少 {}，需要先下载模型才能开始识别。").replace("{}", &missing))
                     .warning()
-                    .title("模型未就绪");
-                if ui.button("前往设置下载").clicked() {
+                    .title(tr("模型未就绪"));
+                if ui.button(tr("前往设置下载")).clicked() {
                     go_settings = Some(if !model_ok { model_file.to_string() } else { models::VAD_FILE.to_string() });
                 }
             }
@@ -465,35 +461,32 @@ impl Workbench {
                     ui.progress(Some(self.progress as f64));
                     ui.text(format!("{:.0}%", self.progress * 100.0)).text_sm();
                 });
-                ui.text(format!(
+                ui.text(t(
                     "已处理 {} / {}",
-                    export::display_ts(self.processed),
-                    export::display_ts(self.total)
+                    &[&export::display_ts(self.processed), &export::display_ts(self.total)],
                 ))
                 .muted()
                 .text_sm();
             }
 
             if let AsrState::Error(e) = &self.state {
-                ui.alert(e.clone()).danger().title("识别出错");
+                ui.alert(e.clone()).danger().title(tr("识别出错"));
             } else if let Some(e) = &self.error {
                 ui.alert(e.clone()).danger();
             }
 
             if matches!(self.state, AsrState::Finished) {
-                ui.text(format!(
-                    "识别完成，共 {} 段{}，用时 {}",
-                    self.segments.len(),
-                    match &self.detected_lang {
-                        Some(l) if !l.is_empty() => format!("（语言：{l}）"),
-                        _ => String::new(),
-                    },
-                    self.elapsed.map(format_elapsed).unwrap_or_else(|| "-".to_string())
-                ))
+                let count = self.segments.len().to_string();
+                let lang_note = match &self.detected_lang {
+                    Some(l) if !l.is_empty() => tr("（语言：{l}）").replace("{l}", l),
+                    _ => String::new(),
+                };
+                let elapsed = self.elapsed.map(format_elapsed).unwrap_or_else(|| "-".to_string());
+                ui.text(t("识别完成，共 {} 段{}，用时 {}", &[&count, &lang_note, &elapsed]))
                 .muted()
                 .text_sm();
             } else if matches!(self.state, AsrState::Cancelled) {
-                ui.text("已停止识别，保留已完成的片段。").muted().text_sm();
+                ui.text(tr("已停止识别，保留已完成的片段。")).muted().text_sm();
             }
 
             // —— 实时字幕 ——
@@ -506,7 +499,7 @@ impl Workbench {
                 .stick_to_end()
                 .children(|ui| {
                     if self.segments.is_empty() && self.partial.is_none() {
-                        ui.text("识别结果会实时显示在这里").muted();
+                        ui.text(tr("识别结果会实时显示在这里")).muted();
                     }
                     for seg in &self.segments {
                         ui.text(export::line_text(seg)).text_sm();
@@ -519,39 +512,39 @@ impl Workbench {
             // —— 导出 ——
             let has = !self.segments.is_empty();
             ui.row().w_fill().gap(8).children(|ui| {
-                if ui.button("导出 SRT").disabled(!has).clicked() {
+                if ui.button(tr("导出 SRT")).disabled(!has).clicked() {
                     ui.show_file_dialog(
                         "save_srt",
                         FileDialog::save_file()
-                            .title("导出 SRT 字幕")
+                            .title(tr("导出 SRT 字幕"))
                             .file_name(format!("{base}.srt"))
-                            .filter("SRT 字幕", &["srt"]),
+                            .filter(&tr("SRT 字幕"), &["srt"]),
                     );
                 }
-                if ui.button("导出 TXT").disabled(!has).clicked() {
+                if ui.button(tr("导出 TXT")).disabled(!has).clicked() {
                     ui.show_file_dialog(
                         "save_txt",
                         FileDialog::save_file()
-                            .title("导出纯文本")
+                            .title(tr("导出纯文本"))
                             .file_name(format!("{base}.txt"))
-                            .filter("文本文件", &["txt"]),
+                            .filter(&tr("文本文件"), &["txt"]),
                     );
                 }
-                if ui.button("导出 Markdown").disabled(!has).clicked() {
+                if ui.button(tr("导出 Markdown")).disabled(!has).clicked() {
                     ui.show_file_dialog(
                         "save_md",
                         FileDialog::save_file()
-                            .title("导出 Markdown")
+                            .title(tr("导出 Markdown"))
                             .file_name(format!("{base}.md"))
                             .filter("Markdown", &["md"]),
                     );
                 }
-                if ui.button("复制全部文本").disabled(!has).clicked() {
+                if ui.button(tr("复制全部文本")).disabled(!has).clicked() {
                     let text = export::to_txt(&self.segments, self.keep_paragraphs);
                     ui.copy_text(text);
-                    self.notice = Some(("已复制全部文本到剪贴板".to_string(), false));
+                    self.notice = Some((tr("已复制全部文本到剪贴板"), false));
                 }
-                ui.checkbox(&mut self.keep_paragraphs, "TXT 保留分段");
+                ui.checkbox(&mut self.keep_paragraphs, tr("TXT 保留分段"));
             });
 
             let srt_path = ui
@@ -613,7 +606,13 @@ impl Workbench {
 /// 把秒数格式化为「12 秒」或「1 分 05 秒」。
 pub fn format_elapsed(secs: f32) -> String {
     let total = secs.max(0.0).round() as u64;
-    if total < 60 {
+    if crate::ui::i18n::is_en() {
+        if total < 60 {
+            format!("{total}s")
+        } else {
+            format!("{}m {:02}s", total / 60, total % 60)
+        }
+    } else if total < 60 {
         format!("{total} 秒")
     } else {
         format!("{} 分 {:02} 秒", total / 60, total % 60)
