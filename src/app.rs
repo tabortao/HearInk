@@ -1,6 +1,7 @@
 //! 应用根组件：顶部导航 + 工作台 / 设置页切换，负责线程消息汇合、Toast 与系统托盘。
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use std::sync::mpsc::{Receiver, channel};
 
@@ -45,6 +46,10 @@ pub struct HearInk {
     theme_applied: bool,
     /// 左侧栏是否折叠。
     sidebar_collapsed: bool,
+    /// 单实例：收到第二次启动的通知后置位，在 `update` 里显示并聚焦主窗口。
+    show_flag: Arc<AtomicBool>,
+    /// 单实例监听线程是否已启动。
+    listener_started: bool,
 }
 
 impl HearInk {
@@ -69,6 +74,8 @@ impl HearInk {
             theme,
             theme_applied: false,
             sidebar_collapsed,
+            show_flag: Arc::new(AtomicBool::new(false)),
+            listener_started: false,
         }
     }
 
@@ -355,6 +362,14 @@ impl App for HearInk {
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {
+        if !self.listener_started {
+            self.listener_started = true;
+            crate::single::start_listener(self.show_flag.clone(), app.waker());
+        }
+        if self.show_flag.swap(false, Ordering::SeqCst) {
+            app.show_window(Window::MAIN);
+            app.focus_window(Window::MAIN);
+        }
         if self.tray.is_none() && !self.tray_failed {
             self.tray_failed = !self.init_tray(app.waker());
         }

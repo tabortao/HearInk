@@ -8,7 +8,7 @@
 
 Audio / video → timestamped subtitles, all processed locally. Nothing is uploaded.
 
-[![License](https://img.shields.io/badge/license-GPL--3.0--or-later-3b82f6.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-3b82f6.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-f74c00.svg)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-6b7280.svg)](#installation)
 [![Latest Release](https://img.shields.io/github/v/release/tabortao/HearInk?color=22c55e)](https://github.com/tabortao/HearInk/releases/latest)
@@ -32,8 +32,10 @@ Audio / video → timestamped subtitles, all processed locally. Nothing is uploa
 | Workbench | Settings |
 | :---: | :---: |
 | ![Workbench](docs/image/UI-01.webp) | ![Settings](docs/image/UI-02.webp) |
-
-![Statistics](docs/image/UI-03.webp)
+| **Statistics** | **About** |
+| ![Statistics](docs/image/UI-03.webp) | ![About](docs/image/UI-04.webp) |
+| **Dark theme · Workbench (English)** | **Dark theme · Statistics (English)** |
+| ![Dark workbench](docs/image/UI-05.webp) | ![Dark statistics](docs/image/UI-06.webp) |
 
 ## Features
 
@@ -47,6 +49,7 @@ Audio / video → timestamped subtitles, all processed locally. Nothing is uploa
 - 📊 **Statistics**: files, characters, subtitle segments, total duration, recognition speed, 7-day trend and language distribution.
 - 🎨 **Light / dark theme**: one-click switch, remembered automatically.
 - 🖥️ **System tray**: optionally minimize to tray on close (off by default); right-click the tray icon to show the window, open settings or quit.
+- 🪟 **Single instance**: launching HearInk again brings the running window to the front instead of opening a second one.
 
 ## Installation
 

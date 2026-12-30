@@ -8,7 +8,7 @@
 
 音频 / 视频 → 带时间戳的字幕，全部在本机完成，不上传任何数据。
 
-[![License](https://img.shields.io/badge/license-GPL--3.0--or-later-3b82f6.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-3b82f6.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/built%20with-Rust-f74c00.svg)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-6b7280.svg)](#安装)
 [![Latest Release](https://img.shields.io/github/v/release/tabortao/HearInk?color=22c55e)](https://github.com/tabortao/HearInk/releases/latest)
@@ -32,8 +32,10 @@
 | 工作台 | 设置页 |
 | :---: | :---: |
 | ![工作台](docs/image/UI-01.webp) | ![设置页](docs/image/UI-02.webp) |
-
-![统计页](docs/image/UI-03.webp)
+| **统计页** | **关于页** |
+| ![统计页](docs/image/UI-03.webp) | ![关于页](docs/image/UI-04.webp) |
+| **深色主题 · 工作台（英文）** | **深色主题 · 统计页（英文）** |
+| ![深色工作台](docs/image/UI-05.webp) | ![深色统计页](docs/image/UI-06.webp) |
 
 ## 功能特性
 
@@ -47,6 +49,7 @@
 - 📊 **识别统计**：文件数、字数、字幕片段、累计时长、识别速度、近 7 天趋势与语言分布。
 - 🎨 **浅色 / 深色主题**：一键切换，自动记住。
 - 🖥️ **系统托盘**：关闭窗口可最小化到托盘（默认关闭），托盘右键可显示页面、打开设置或退出。
+- 🪟 **单实例运行**：再次启动 HearInk 不会打开新窗口，而是把已运行的主窗口显示到前台。
 
 ## 安装
 

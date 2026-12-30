@@ -4,6 +4,7 @@ mod app;
 mod asr;
 mod export;
 mod models;
+mod single;
 mod ui;
 
 use cpui::{Bitmap, FontSpec, Locale, Options};
@@ -22,6 +23,10 @@ const CJK_FONTS: &[&str] = &[
 ];
 
 fn main() -> Result<(), cpui::Error> {
+    // 已经有一个 HearInk 在运行：让它的主窗口弹到前台，自己直接退出
+    if single::notify_running() {
+        return Ok(());
+    }
     let mut options = Options::new("HearInk")
         .size(1040, 720)
         .min_size(760, 520)

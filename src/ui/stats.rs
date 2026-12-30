@@ -388,7 +388,7 @@ impl Stats {
                                 ui.row().w_fill().justify_between().children(|ui| {
                                     ui.text(label).text_sm();
                                     ui.text(if crate::ui::i18n::is_en() {
-                                        format!("{} × · {:.0}%", n, *n as f64 * 100.0 / total as f64)
+                                        format!("{n}× · {:.0}%", *n as f64 * 100.0 / total as f64)
                                     } else {
                                         format!("{n} 次 · {:.0}%", *n as f64 * 100.0 / total as f64)
                                     })

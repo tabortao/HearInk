@@ -124,7 +124,7 @@ pub fn view(ui: &mut Ui<'_>) {
                         (tr("cpui — 纯 Rust 桌面界面框架"), "https://github.com/DEEIX-AI/cpui"),
                         (tr("Silero VAD — 语音活动检测"), "https://github.com/snakers4/silero-vad"),
                     ] {
-                        if ui.button(name).link().clicked() {
+                        if ui.button(name).ghost().clicked() {
                             open_url(url);
                         }
                     }
