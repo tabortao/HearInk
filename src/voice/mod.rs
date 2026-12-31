@@ -178,7 +178,7 @@ impl Service {
 
         // 预缓冲：采集线程写，识别线程在 Begin 时取走
         let prebuf: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let (chunk_tx, chunk_rx): (SyncSender<Vec<f32>>, Receiver<Vec<f32>>) = std::sync::mpsc::sync_channel(256);
+        let (chunk_tx, chunk_rx): (SyncSender<Vec<f32>>, Receiver<Vec<f32>>) = std::sync::mpsc::sync_channel(64);
         let capture = capture::spawn(cfg.device.clone(), prebuf.clone(), chunk_tx, shared.level.clone())?;
 
         let (cmd_tx, cmd_rx) = channel::<Cmd>();
@@ -256,9 +256,29 @@ fn worker_loop(
     wake: Waker,
 ) {
     let mut cache: Option<(String, Arc<Models>)> = None;
+    // 空闲超过该时间就释放常驻模型，降低待命内存占用
+    const IDLE_UNLOAD: Duration = Duration::from_secs(300);
 
-    while let Ok(cmd) = cmd_rx.recv() {
-        let Cmd::Begin(cfg) = cmd else { break };
+    loop {
+        let cmd = match cmd_rx.recv_timeout(if cache.is_some() {
+            IDLE_UNLOAD
+        } else {
+            Duration::from_secs(3600)
+        }) {
+            Ok(c) => c,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                cache = None;
+                crate::trim_working_set();
+                continue;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        let Cmd::Begin(cfg) = cmd else {
+            match cmd {
+                Cmd::Shutdown => break,
+                _ => continue,
+            }
+        };
         shared.set_status(Status::Listening);
         shared.set_preview("");
         let _ = ev_tx.send(Event::Started);
@@ -364,6 +384,9 @@ fn run_utterance(
     opts.beam = 1;
     opts.low_cpu = true;
     let mut session = Session::new(models, &[cfg.lang.as_str()], opts);
+
+    // 丢掉待命期间在通道里积压的旧音频，避免混入本次识别
+    while chunk_rx.try_recv().is_ok() {}
 
     // 防吞首字：把按下前预缓冲的音频先喂进去
     if let Ok(mut pb) = prebuf.lock() {

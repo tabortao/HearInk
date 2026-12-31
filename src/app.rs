@@ -11,7 +11,8 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::ui::i18n::{self, tr};
-use crate::ui::voice_settings::{OverlayPos, VoiceUi};
+use crate::ui::voice_history::VoiceHistory;
+use crate::ui::voice_settings::VoiceUi;
 use crate::ui::voice_window::Overlay;
 use crate::ui::{self, Settings, Stats, Workbench, about, is_audio_path};
 use crate::voice;
@@ -36,6 +37,7 @@ enum TrayEv {
 pub struct HearInk {
     page: Page,
     wb: Workbench,
+    vh: VoiceHistory,
     st: Settings,
     stats: Stats,
     toast: Option<(String, bool)>,
@@ -81,14 +83,28 @@ pub struct HearInk {
     overlay_open: bool,
     /// 浮窗已设样式与位置
     overlay_styled: bool,
+    /// 浮窗上次保存的位置（None 为屏幕底部居中）
+    overlay_pos: Option<(f32, f32)>,
+    /// 本帧放置/拖动后的位置基准
+    overlay_anchor: Option<(f32, f32)>,
+    /// 浮窗位置被拖动过，结束录音时写回配置
+    overlay_pos_dirty: bool,
     /// 自动模式：正在录音
     auto_active: bool,
     /// 按住说话：等待长按阈值
     ptt_pending: Option<std::time::Instant>,
     /// 按住说话：已开始录音
     ptt_active: bool,
+    /// 语音快捷键当前是否处于按下状态（防按键重复触发）
+    hotkey_held: bool,
     /// 可用麦克风列表
     voice_devices: Vec<String>,
+}
+
+impl Default for HearInk {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl HearInk {
@@ -98,6 +114,9 @@ impl HearInk {
         let icon = Bitmap::from_png(include_bytes!("../assets/icon.png")).ok();
         let theme = cfg.theme.clone();
         let sidebar_collapsed = cfg.sidebar_collapsed.unwrap_or(false);
+        let overlay_pos = cfg
+            .voice_overlay_x
+            .zip(cfg.voice_overlay_y);
 
         let (vkey_tx, vkey_rx) = channel::<hotkey::KeyEv>();
         let (vrec_tx, vrec_rx) = channel::<Hotkey>();
@@ -106,10 +125,8 @@ impl HearInk {
         let vhotkey = {
             let slot = vkey_wake.clone();
             let wake = Arc::new(move || {
-                if let Ok(g) = slot.lock() {
-                    if let Some(w) = g.as_ref() {
-                        w.wake();
-                    }
+                if let Ok(g) = slot.lock() && let Some(w) = g.as_ref() {
+                    w.wake();
                 }
             });
             hotkey::spawn(vkey_tx, vrec_tx.clone(), vrecording.clone(), wake).ok()
@@ -120,6 +137,7 @@ impl HearInk {
         let mut me = Self {
             page: Page::Workbench,
             wb: Workbench::new(),
+            vh: VoiceHistory::new(),
             st: Settings::new(cfg),
             stats: Stats::load(),
             toast: None,
@@ -144,9 +162,13 @@ impl HearInk {
             overlay: Overlay::new(),
             overlay_open: false,
             overlay_styled: false,
+            overlay_pos,
+            overlay_anchor: None,
+            overlay_pos_dirty: false,
             auto_active: false,
             ptt_pending: None,
             ptt_active: false,
+            hotkey_held: false,
             voice_devices,
         };
         let _ = &mut me.voice_ui;
@@ -232,6 +254,7 @@ impl HearInk {
 
     fn restart_voice(&mut self, waker: Waker) {
         self.voice = None;
+        self.hotkey_held = false;
         if self.voice_ui.enabled {
             self.start_voice(waker);
         }
@@ -241,7 +264,17 @@ impl HearInk {
         if !self.overlay_styled {
             self.overlay_styled = true;
             style_no_activate(ui);
-            place_overlay(ui, self.voice_ui.pos);
+            let placed = place_overlay(ui, self.overlay_pos);
+            self.overlay_anchor = Some(placed);
+        } else if let Some(anchor) = self.overlay_anchor {
+            // 用户拖动浮窗后系统会移动窗口，读取新坐标并记下来
+            if let Some(p) = ui.window_position()
+                && ((p.0 - anchor.0).abs() > 1.5 || (p.1 - anchor.1).abs() > 1.5)
+            {
+                self.overlay_pos = Some(p);
+                self.overlay_anchor = Some(p);
+                self.overlay_pos_dirty = true;
+            }
         }
         if let Some(svc) = &self.voice {
             self.overlay.view(ui, &svc.shared, self.voice_ui.preview);
@@ -272,6 +305,11 @@ impl HearInk {
             self.overlay_open = false;
         }
         self.overlay_styled = false;
+        self.overlay_anchor = None;
+        if self.overlay_pos_dirty {
+            self.overlay_pos_dirty = false;
+            ui::save_overlay_pos(self.overlay_pos);
+        }
     }
 
     fn toggle_auto(&mut self, app: &mut AppControl<'_>) {
@@ -293,29 +331,37 @@ impl HearInk {
         for ev in kevs {
             match ev {
                 hotkey::KeyEv::Esc => {
-                    if self.voice_active() {
-                        if let Some(s) = &self.voice {
-                            s.cancel();
-                        }
+                    if self.voice_active() && let Some(s) = &self.voice {
+                        s.cancel();
                     }
                 }
-                hotkey::KeyEv::Combo(hk, down) => {
-                    if !self.voice_ui.enabled || hk != self.voice_ui.hotkey {
+                hotkey::KeyEv::Combo(ev, down) => {
+                    if !self.voice_ui.enabled {
+                        self.hotkey_held = false;
                         continue;
                     }
-                    match self.voice_ui.mode {
-                        voice::TriggerMode::Auto => {
-                            if down {
-                                self.toggle_auto(app);
-                            }
+                    let hk = self.voice_ui.hotkey;
+                    if down {
+                        if self.hotkey_held || !hk.matches_down(&ev) {
+                            continue;
                         }
-                        voice::TriggerMode::PushToTalk => {
-                            if down {
+                        self.hotkey_held = true;
+                        match self.voice_ui.mode {
+                            voice::TriggerMode::Auto => self.toggle_auto(app),
+                            voice::TriggerMode::PushToTalk => {
                                 self.ptt_pending = Some(std::time::Instant::now());
                                 self.ptt_active = false;
-                            } else if self.ptt_active {
+                            }
+                        }
+                    } else if hk.releases(&ev) {
+                        self.hotkey_held = false;
+                        if self.voice_ui.mode == voice::TriggerMode::PushToTalk {
+                            if self.ptt_active {
                                 self.finish_voice();
                                 self.ptt_active = false;
+                                self.ptt_pending = None;
+                            } else {
+                                // 未达到长按阈值就松开：取消等待，不触发录音
                                 self.ptt_pending = None;
                             }
                         }
@@ -323,11 +369,12 @@ impl HearInk {
                 }
             }
         }
-        if let Some(t0) = self.ptt_pending {
-            if !self.ptt_active && t0.elapsed().as_millis() as u32 >= self.voice_ui.hold_ms {
-                self.begin_voice(app);
-                self.ptt_active = true;
-            }
+        if let Some(t0) = self.ptt_pending
+            && !self.ptt_active
+            && t0.elapsed().as_millis() as u32 >= self.voice_ui.hold_ms
+        {
+            self.begin_voice(app);
+            self.ptt_active = true;
         }
         let evs: Vec<voice::Event> = match &self.voice {
             Some(s) => s.events.try_iter().collect(),
@@ -344,8 +391,12 @@ impl HearInk {
                         std::thread::spawn(move || {
                             let _ = voice::paste::commit(&t2, restore);
                         });
-                        voice::history::push(&text);
-                        self.voice_ui.history = voice::history::load();
+                        self.vh.items = voice::history::push(&text);
+                        self.stats.record_voice(
+                            &self.voice_ui.lang,
+                            text.chars().count() as u64,
+                            elapsed,
+                        );
                         self.toast = Some((
                             format!("{}（{} 秒）", tr("已粘贴识别结果"), elapsed.round() as i64),
                             false,
@@ -378,10 +429,8 @@ impl HearInk {
 impl App for HearInk {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         let waker = ui.waker();
-        if let Ok(mut g) = self.vkey_wake.lock() {
-            if g.is_none() {
-                *g = Some(waker.clone());
-            }
+        if let Ok(mut g) = self.vkey_wake.lock() && g.is_none() {
+            *g = Some(waker.clone());
         }
         if ui.window() == Window::named("voice") {
             self.render_overlay(ui);
@@ -563,7 +612,7 @@ impl App for HearInk {
                             self.st.view(ui, &waker, v);
                         }
                         Page::Stats => {
-                            self.stats.view(ui);
+                            self.stats.view(ui, &mut self.vh);
                         }
                         Page::About => {
                             about::view(ui);
@@ -695,41 +744,54 @@ fn overlay_options() -> cpui::Options {
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
-        .click_through(true)
+        .skip_taskbar(true)
         .resizable(false)
 }
 
-fn place_overlay(ui: &mut Ui<'_>, pos: OverlayPos) {
+/// 把浮窗放到保存的位置；没有保存或已不在屏幕内时，默认放在主屏底部居中。
+fn place_overlay(ui: &mut Ui<'_>, saved: Option<(f32, f32)>) -> (f32, f32) {
     let area = ui
         .window_monitor()
         .map(|m| m.work_area)
         .or_else(|| ui.monitors().iter().find(|m| m.primary).map(|m| m.work_area));
-    if let Some(wa) = area {
-        let x = wa.x + (wa.w - 240.0) * 0.5;
-        let y = match pos {
-            OverlayPos::Center => wa.y + (wa.h - 56.0) * 0.5,
-            OverlayPos::Bottom => wa.y + wa.h - 56.0 - 72.0,
-        };
-        ui.set_window_position(x, y);
-    }
+    let (x, y) = match area {
+        Some(wa) => {
+            if let Some((sx, sy)) = saved {
+                let on_screen = ui
+                    .monitors()
+                    .iter()
+                    .any(|m| m.work_area.contains(sx, sy));
+                if on_screen {
+                    (sx, sy)
+                } else {
+                    (wa.x + (wa.w - 240.0) * 0.5, wa.y + wa.h - 56.0 - 72.0)
+                }
+            } else {
+                (wa.x + (wa.w - 240.0) * 0.5, wa.y + wa.h - 56.0 - 72.0)
+            }
+        }
+        None => (0.0, 0.0),
+    };
+    ui.set_window_position(x, y);
+    (x, y)
 }
 
 fn style_no_activate(ui: &mut Ui<'_>) {
     #[cfg(windows)]
     {
         use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if let Ok(handle) = ui.window_handle() {
-            if let RawWindowHandle::Win32(w) = handle.as_raw() {
-                let hwnd = w.hwnd.get() as *mut core::ffi::c_void;
-                unsafe {
-                    use windows_sys::Win32::UI::WindowsAndMessaging::{
-                        GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE,
-                        WS_EX_TOOLWINDOW,
-                    };
-                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                    let add = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize;
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | add);
-                }
+        if let Ok(handle) = ui.window_handle()
+            && let RawWindowHandle::Win32(w) = handle.as_raw()
+        {
+            let hwnd = w.hwnd.get() as *mut core::ffi::c_void;
+            unsafe {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE,
+                    WS_EX_TOOLWINDOW,
+                };
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                let add = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize;
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | add);
             }
         }
     }

@@ -66,6 +66,7 @@ impl Overlay {
                     .px(14)
                     .py(9)
                     .gap(5)
+                    .drag_window()
                     .children(|ui| {
                         ui.row().w_fill().items_center().gap(9).children(|ui| {
                             ui.column().w(8).h(8).rounded_full().bg(dot);

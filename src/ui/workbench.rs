@@ -196,7 +196,30 @@ impl Workbench {
         }
         if finished {
             self.asr_rx = None;
+            if matches!(
+                self.state,
+                AsrState::Finished | AsrState::Cancelled | AsrState::Error(_)
+            ) {
+                self.release_audio_samples();
+            }
         }
+    }
+
+    /// 识别结束后释放解码得到的 PCM，仅保留文件名与时长；再次识别时按需重新解码。
+    fn release_audio_samples(&mut self) {
+        if let Some(a) = &self.audio {
+            if a.samples.is_empty() {
+                return;
+            }
+            let audio = Audio {
+                name: a.name.clone(),
+                stem: a.stem.clone(),
+                samples: Arc::new(Vec::new()),
+                duration: a.duration,
+            };
+            self.audio = Some(audio);
+        }
+        crate::trim_working_set();
     }
 
     /// 在后台线程解码音频并重采样为 16 kHz 单声道 f32。
@@ -244,6 +267,18 @@ impl Workbench {
 
     /// 启动后台识别线程。
     pub fn start(&mut self, model_dir: &Path, threads: u32, waker: Waker) -> Result<(), String> {
+        let samples_released = match &self.audio {
+            Some(a) => a.samples.is_empty(),
+            None => return Err(tr("请先选择音频文件。")),
+        };
+        if samples_released {
+            let Some(path) = self.path.clone() else {
+                return Err(tr("请先选择音频文件。"));
+            };
+            // 上次识别结束后 PCM 已释放，重新解码后会自动开始识别
+            self.load_file(path, waker);
+            return Ok(());
+        }
         let Some(audio) = &self.audio else {
             return Err(tr("请先选择音频文件。"));
         };

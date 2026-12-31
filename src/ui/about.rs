@@ -43,7 +43,7 @@ pub fn view(ui: &mut Ui<'_>) {
                         ui.text(format!("v{}", env!("CARGO_PKG_VERSION")))
                             .text_color(Color::hex(on_hero_soft));
                     });
-                    ui.text(tr("跨平台离线音视频转文字 / 字幕生成工具"))
+                    ui.text(tr("离线音视频转文字 · 字幕生成 · 全局语音输入"))
                         .text_color(Color::hex(on_hero));
                     ui.text(tr("本地推理，不上传任何音频 · 不依赖 ffmpeg · 纯 Rust 实现"))
                         .text_sm()
@@ -54,13 +54,21 @@ pub fn view(ui: &mut Ui<'_>) {
         // —— 特性概览 ——
         let features = [
             (tr("离线识别"), tr("音频解码、语音识别全部在本机完成，隐私无忧。")),
+            (
+                tr("全局语音输入"),
+                tr("按下快捷键弹出悬浮窗，说话实时识别并自动粘贴到当前光标处。"),
+            ),
             (tr("音频与视频"), tr("支持常见音频格式与 MP4 / MOV / MKV / WebM 视频音轨。")),
+            (
+                tr("语音统计与历史"),
+                tr("统计语音输入次数、字数与用时，保留最近 100 条记录可复制或重新上屏。"),
+            ),
             (tr("自动语种检测"), tr("一键判断语种并选用对应语言包，支持多语言切换。")),
             (tr("流式字幕"), tr("识别过程实时逐句输出，带时间戳，可随时停止。")),
             (tr("多格式导出"), tr("一键导出 SRT 字幕、TXT 纯文本与 Markdown。")),
             (tr("统计与主题"), tr("识别数据一目了然，浅色 / 深色主题随心切换。")),
         ];
-        for chunk in features.chunks(3) {
+        for chunk in features.chunks(4) {
             ui.row().w_fill().gap(12).items_start().children(|ui| {
                 for (title, desc) in chunk {
                     ui.column()

@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use cpui::{Color, Date, FontWeight, Gradient, Ui};
+use cpui::{Color, Date, FontWeight, Gradient, IconName, Ui};
 
 use crate::ui::i18n::{t, tr};
+use crate::ui::voice_history::VoiceHistory;
 
 /// 一次识别完成后的统计记录。
 pub struct DoneInfo {
@@ -17,9 +18,22 @@ pub struct DoneInfo {
     pub elapsed: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StatsTab {
+    Files,
+    Voice,
+    VoiceHistory,
+}
+
 #[derive(Default, Clone)]
 struct Day {
     files: u64,
+    chars: u64,
+}
+
+#[derive(Default, Clone)]
+struct VoiceDay {
+    count: u64,
     chars: u64,
 }
 
@@ -35,6 +49,7 @@ pub struct Record {
 }
 
 pub struct Stats {
+    pub tab: StatsTab,
     pub files: u64,
     pub chars: u64,
     pub segments: u64,
@@ -43,6 +58,13 @@ pub struct Stats {
     langs: BTreeMap<String, u64>,
     days: BTreeMap<String, Day>,
     history: Vec<Record>,
+
+    // —— 语音输入统计 ——
+    pub voice_count: u64,
+    pub voice_chars: u64,
+    pub voice_secs: f64,
+    voice_langs: BTreeMap<String, u64>,
+    voice_days: BTreeMap<String, VoiceDay>,
 }
 
 fn stats_path() -> PathBuf {
@@ -55,6 +77,7 @@ fn stats_path() -> PathBuf {
 impl Stats {
     pub fn load() -> Self {
         let mut s = Stats {
+            tab: StatsTab::Files,
             files: 0,
             chars: 0,
             segments: 0,
@@ -63,6 +86,11 @@ impl Stats {
             langs: BTreeMap::new(),
             days: BTreeMap::new(),
             history: Vec::new(),
+            voice_count: 0,
+            voice_chars: 0,
+            voice_secs: 0.0,
+            voice_langs: BTreeMap::new(),
+            voice_days: BTreeMap::new(),
         };
         let Ok(text) = std::fs::read_to_string(stats_path()) else {
             return s;
@@ -109,6 +137,29 @@ impl Stats {
                 });
             }
         }
+        if let Some(voice) = v.get("voice") {
+            let u = |k: &str| voice.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+            let f = |k: &str| voice.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
+            s.voice_count = u("count");
+            s.voice_chars = u("chars");
+            s.voice_secs = f("secs");
+            if let Some(m) = voice.get("langs").and_then(|x| x.as_object()) {
+                for (k, n) in m {
+                    s.voice_langs.insert(k.clone(), n.as_u64().unwrap_or(0));
+                }
+            }
+            if let Some(m) = voice.get("days").and_then(|x| x.as_object()) {
+                for (k, d) in m {
+                    s.voice_days.insert(
+                        k.clone(),
+                        VoiceDay {
+                            count: d.get("count").and_then(|x| x.as_u64()).unwrap_or(0),
+                            chars: d.get("chars").and_then(|x| x.as_u64()).unwrap_or(0),
+                        },
+                    );
+                }
+            }
+        }
         s
     }
 
@@ -142,6 +193,21 @@ impl Stats {
                 })
             })
             .collect();
+        let voice_langs: serde_json::Map<String, serde_json::Value> = self
+            .voice_langs
+            .iter()
+            .map(|(k, n)| (k.clone(), serde_json::json!(n)))
+            .collect();
+        let voice_days: serde_json::Map<String, serde_json::Value> = self
+            .voice_days
+            .iter()
+            .map(|(k, d)| {
+                (
+                    k.clone(),
+                    serde_json::json!({"count": d.count, "chars": d.chars}),
+                )
+            })
+            .collect();
         let v = serde_json::json!({
             "files": self.files,
             "chars": self.chars,
@@ -151,6 +217,13 @@ impl Stats {
             "langs": langs,
             "days": days,
             "history": history,
+            "voice": {
+                "count": self.voice_count,
+                "chars": self.voice_chars,
+                "secs": self.voice_secs,
+                "langs": voice_langs,
+                "days": voice_days,
+            },
         });
         if let Ok(text) = serde_json::to_string_pretty(&v) {
             let _ = std::fs::write(path, text);
@@ -202,7 +275,81 @@ impl Stats {
         self.save();
     }
 
-    pub fn view(&mut self, ui: &mut Ui<'_>) {
+    /// 记录一次完成的语音输入并落盘。
+    pub fn record_voice(&mut self, lang: &str, chars: u64, elapsed: f32) {
+        let today = today_key();
+        self.voice_count += 1;
+        self.voice_chars += chars;
+        self.voice_secs += elapsed as f64;
+        let lang = if lang.is_empty() {
+            tr("未知")
+        } else {
+            lang.to_string()
+        };
+        *self.voice_langs.entry(lang).or_insert(0) += 1;
+        let d = self.voice_days.entry(today).or_default();
+        d.count += 1;
+        d.chars += chars;
+        self.save();
+    }
+
+    pub fn clear_voice(&mut self) {
+        self.voice_count = 0;
+        self.voice_chars = 0;
+        self.voice_secs = 0.0;
+        self.voice_langs.clear();
+        self.voice_days.clear();
+        self.save();
+    }
+
+    pub fn view(&mut self, ui: &mut Ui<'_>, vh: &mut VoiceHistory) {
+        let mut clear = false;
+        ui.column().w_fill().h_fill().gap(12).children(|ui| {
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                for (tab, label) in [
+                    (StatsTab::Files, tr("文件识别")),
+                    (StatsTab::Voice, tr("语音输入")),
+                ] {
+                    let b = ui.button(label);
+                    let b = if self.tab == tab { b.primary() } else { b.ghost() };
+                    if b.clicked() {
+                        self.tab = tab;
+                    }
+                }
+                ui.spacer();
+                if self.tab != StatsTab::Files {
+                    let in_history = self.tab == StatsTab::VoiceHistory;
+                    let b = ui
+                        .button("")
+                        .icon(IconName::History)
+                        .icon_only()
+                        .tooltip(tr("语音输入历史"));
+                    let b = if in_history { b.primary() } else { b.ghost() };
+                    if b.clicked() {
+                        self.tab = if in_history {
+                            StatsTab::Voice
+                        } else {
+                            StatsTab::VoiceHistory
+                        };
+                    }
+                }
+            });
+            match self.tab {
+                StatsTab::Files => self.view_files(ui, &mut clear),
+                StatsTab::Voice => self.view_voice(ui, &mut clear),
+                StatsTab::VoiceHistory => vh.view(ui),
+            }
+        });
+        if clear {
+            match self.tab {
+                StatsTab::Files => self.clear(),
+                StatsTab::Voice => self.clear_voice(),
+                StatsTab::VoiceHistory => {}
+            }
+        }
+    }
+
+    fn view_files(&mut self, ui: &mut Ui<'_>, clear: &mut bool) {
         let dark = ui.theme().is_dark();
         // 深色主题下与主题一致的近黑色渐变，避免亮蓝色刺眼
         let (hero_a, hero_b) = if dark {
@@ -216,9 +363,7 @@ impl Stats {
             (0x7c5cfc, 0x3b82f6)
         };
         let on_hero = if dark { 0xf4f4f5 } else { 0xffffff };
-        let on_hero_soft = if dark { 0xa1a1aa } else { 0xdbEafe };
-
-        let mut clear = false;
+        let on_hero_soft = if dark { 0xa1a1aa } else { 0xdbeafe };
 
         ui.scroll().w_fill().h_fill().gap(14).children(|ui| {
             // —— 顶部渐变总览 ——
@@ -283,11 +428,7 @@ impl Stats {
                     (tr("平均音频时长"), crate::export::display_ts(avg), tr("每个文件的平均长度")),
                     (
                         tr("平均字数"),
-                        if self.files > 0 {
-                            (self.chars / self.files).to_string()
-                        } else {
-                            "0".to_string()
-                        },
+                        self.chars.checked_div(self.files).unwrap_or(0).to_string(),
                         tr("每个文件的平均字数"),
                     ),
                     (
@@ -439,14 +580,256 @@ impl Stats {
                     .disabled(self.files == 0)
                     .clicked()
                 {
-                    clear = true;
+                    *clear = true;
                 }
             });
         });
+    }
 
-        if clear {
-            self.clear();
-        }
+    fn view_voice(&mut self, ui: &mut Ui<'_>, clear: &mut bool) {
+        let dark = ui.theme().is_dark();
+        let (hero_a, hero_b) = if dark {
+            (0x131316, 0x27272a)
+        } else {
+            (0x3b82f6, 0x7c5cfc)
+        };
+        let (bar_a, bar_b) = if dark {
+            (0x3f3f46, 0x71717a)
+        } else {
+            (0x7c5cfc, 0x3b82f6)
+        };
+        let on_hero = if dark { 0xf4f4f5 } else { 0xffffff };
+        let on_hero_soft = if dark { 0xa1a1aa } else { 0xdbeafe };
+        let today = today_key();
+        let today_day = self.voice_days.get(&today).cloned().unwrap_or_default();
+
+        ui.scroll().w_fill().h_fill().gap(14).children(|ui| {
+            // —— 顶部渐变总览 ——
+            ui.column()
+                .w_fill()
+                .gap(6)
+                .p(20)
+                .rounded_lg()
+                .bg_gradient(Gradient::linear(
+                    120.0,
+                    Color::hex(hero_a),
+                    Color::hex(hero_b),
+                ))
+                .children(|ui| {
+                    ui.text(tr("语音输入统计"))
+                        .text_size(20)
+                        .font_weight(FontWeight(700))
+                        .text_color(Color::hex(on_hero));
+                    ui.text(t(
+                        "共 {} 次语音输入 · 累计 {} 字 · 总用时 {}",
+                        &[
+                            &self.voice_count.to_string(),
+                            &self.voice_chars.to_string(),
+                            &crate::ui::workbench::format_elapsed(self.voice_secs as f32),
+                        ],
+                    ))
+                    .text_color(Color::hex(on_hero_soft));
+                    ui.row().gap(28).children(|ui| {
+                        for (label, value) in [
+                            (tr("语音次数"), self.voice_count.to_string()),
+                            (tr("输入字数"), self.voice_chars.to_string()),
+                            (
+                                tr("累计用时"),
+                                crate::ui::workbench::format_elapsed(self.voice_secs as f32),
+                            ),
+                            (tr("今日次数"), today_day.count.to_string()),
+                        ] {
+                            ui.column().gap(2).children(|ui| {
+                                ui.text(label)
+                                    .text_sm()
+                                    .text_color(Color::hex(on_hero_soft));
+                                ui.text(value)
+                                    .text_size(24)
+                                    .font_weight(FontWeight(700))
+                                    .text_color(Color::hex(on_hero));
+                            });
+                        }
+                    });
+                });
+
+            // —— 指标卡片 ——
+            ui.row().w_fill().gap(12).children(|ui| {
+                let avg_chars = self.voice_chars.checked_div(self.voice_count).unwrap_or(0);
+                let avg_time = if self.voice_count > 0 {
+                    (self.voice_secs / self.voice_count as f64) as f32
+                } else {
+                    0.0
+                };
+                let cpm = if self.voice_secs > 0.0 {
+                    format!("{:.0}", self.voice_chars as f64 / self.voice_secs * 60.0)
+                } else {
+                    "-".to_string()
+                };
+                for (title, value, hint) in [
+                    (tr("平均字数"), avg_chars.to_string(), tr("每次语音输入的平均字数")),
+                    (
+                        tr("平均用时"),
+                        crate::ui::workbench::format_elapsed(avg_time),
+                        tr("每次语音输入的平均用时"),
+                    ),
+                    (tr("每分钟字数"), cpm, tr("按累计用时折算的输入速度")),
+                    (
+                        tr("涉及语种"),
+                        self.voice_langs.len().to_string(),
+                        tr("已语音输入的语种数"),
+                    ),
+                ] {
+                    ui.column()
+                        .w_fill()
+                        .gap(4)
+                        .p(14)
+                        .rounded_md()
+                        .bg_surface()
+                        .bordered()
+                        .children(|ui| {
+                            ui.text(title).text_sm().muted();
+                            ui.text(value).text_size(20).font_weight(FontWeight(600));
+                            ui.text(hint).text_sm().muted();
+                        });
+                }
+            });
+
+            // —— 最近 7 天趋势 ——
+            ui.column()
+                .w_fill()
+                .gap(10)
+                .p(16)
+                .rounded_lg()
+                .bg_surface()
+                .bordered()
+                .children(|ui| {
+                    ui.text(tr("最近 7 天输入字数")).font_weight(FontWeight(600));
+                    let today = Date::today();
+                    let keys: Vec<(String, String, u64)> = (-6..=0)
+                        .map(|i| {
+                            let d = today.add_days(i);
+                            let key = format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day());
+                            let label = format!("{}/{}", d.month(), d.day());
+                            let chars = self.voice_days.get(&key).map(|d| d.chars).unwrap_or(0);
+                            (key, label, chars)
+                        })
+                        .collect();
+                    let max = keys.iter().map(|k| k.2).max().unwrap_or(0).max(1);
+                    ui.row()
+                        .w_fill()
+                        .h(170)
+                        .gap(18)
+                        .items_end()
+                        .justify_center()
+                        .children(|ui| {
+                            for (_, label, chars) in &keys {
+                                let h = 6.0 + 110.0 * (*chars as f32 / max as f32);
+                                ui.column()
+                                    .w(56)
+                                    .gap(4)
+                                    .items_center()
+                                    .children(|ui| {
+                                        ui.text(chars.to_string()).text_sm().muted();
+                                        ui.column()
+                                            .w(26)
+                                            .h(h)
+                                            .rounded_sm()
+                                            .bg_gradient(Gradient::linear(
+                                                180.0,
+                                                Color::hex(bar_a),
+                                                Color::hex(bar_b),
+                                            ));
+                                        ui.text(label).text_sm().muted();
+                                    });
+                            }
+                        });
+                });
+
+            // —— 语言分布 + 近 7 天概况 ——
+            ui.row().w_fill().gap(12).items_start().children(|ui| {
+                ui.column()
+                    .w_fill()
+                    .gap(8)
+                    .p(16)
+                    .rounded_lg()
+                    .bg_surface()
+                    .bordered()
+                    .children(|ui| {
+                        ui.text(tr("语言分布")).font_weight(FontWeight(600));
+                        if self.voice_langs.is_empty() {
+                            ui.text(tr("还没有语音输入记录")).muted().text_sm();
+                        }
+                        let total: u64 = self.voice_langs.values().sum::<u64>().max(1);
+                        let mut list: Vec<(&String, &u64)> = self.voice_langs.iter().collect();
+                        list.sort_by(|a, b| b.1.cmp(a.1));
+                        for (code, n) in list {
+                            let label = crate::models::code_name(code)
+                                .map(|name| {
+                                    tr("{name}（{code}）")
+                                        .replace("{name}", name)
+                                        .replace("{code}", code)
+                                })
+                                .unwrap_or_else(|| code.clone());
+                            ui.column().gap(4).children(|ui| {
+                                ui.row().w_fill().justify_between().children(|ui| {
+                                    ui.text(label).text_sm();
+                                    ui.text(if crate::ui::i18n::is_en() {
+                                        format!("{n}× · {:.0}%", *n as f64 * 100.0 / total as f64)
+                                    } else {
+                                        format!("{n} 次 · {:.0}%", *n as f64 * 100.0 / total as f64)
+                                    })
+                                    .text_sm()
+                                    .muted();
+                                });
+                                ui.progress(Some(*n as f64 / total as f64));
+                            });
+                        }
+                    });
+
+                ui.column()
+                    .w_fill()
+                    .gap(8)
+                    .p(16)
+                    .rounded_lg()
+                    .bg_surface()
+                    .bordered()
+                    .children(|ui| {
+                        ui.text(tr("最近 7 天概况")).font_weight(FontWeight(600));
+                        let today = Date::today();
+                        let (mut week_count, mut week_chars) = (0u64, 0u64);
+                        for i in -6..=0 {
+                            let d = today.add_days(i);
+                            let key = format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day());
+                            if let Some(day) = self.voice_days.get(&key) {
+                                week_count += day.count;
+                                week_chars += day.chars;
+                            }
+                        }
+                        for (label, value) in [
+                            (tr("今日次数"), today_day.count.to_string()),
+                            (tr("今日字数"), today_day.chars.to_string()),
+                            (tr("近 7 天次数"), week_count.to_string()),
+                            (tr("近 7 天字数"), week_chars.to_string()),
+                        ] {
+                            ui.row().w_fill().justify_between().children(|ui| {
+                                ui.text(label).text_sm().muted();
+                                ui.text(value).text_sm().font_weight(FontWeight(500));
+                            });
+                        }
+                    });
+            });
+
+            ui.row().w_fill().justify_end().children(|ui| {
+                if ui
+                    .button(tr("清空语音统计"))
+                    .danger()
+                    .disabled(self.voice_count == 0)
+                    .clicked()
+                {
+                    *clear = true;
+                }
+            });
+        });
     }
 }
 

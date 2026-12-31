@@ -5,11 +5,12 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// 一个快捷键：修饰键 + 主键。`vk == 0` 表示只有修饰键（如 `Ctrl+Shift`）。
+/// 一个快捷键：修饰键 + 主键。`vk == 0` 表示只有修饰键（如 `Ctrl+Win`）。
+/// 主键本身是修饰键时（如 `RAlt` / `LAlt`），对应的通用修饰位为 false。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hotkey {
     pub ctrl: bool,
@@ -22,7 +23,95 @@ pub struct Hotkey {
 impl Hotkey {
     /// 是否是有效的快捷键（至少要有一个键）。
     pub fn is_valid(&self) -> bool {
-        self.vk != 0
+        self.vk != 0 || self.ctrl || self.alt || self.shift || self.win
+    }
+
+    /// 按下的按键事件是否命中本快捷键。
+    pub fn matches_down(&self, ev: &Hotkey) -> bool {
+        if self.vk == 0 {
+            return is_modifier(ev.vk)
+                && ev.ctrl == self.ctrl
+                && ev.alt == self.alt
+                && ev.shift == self.shift
+                && ev.win == self.win;
+        }
+        if ev.vk != self.vk {
+            return false;
+        }
+        if is_modifier(self.vk) {
+            (is_ctrl_key(self.vk) || ev.ctrl == self.ctrl)
+                && (is_alt_key(self.vk) || ev.alt == self.alt)
+                && (is_shift_key(self.vk) || ev.shift == self.shift)
+                && (is_win_key(self.vk) || ev.win == self.win)
+        } else {
+            ev.ctrl == self.ctrl
+                && ev.alt == self.alt
+                && ev.shift == self.shift
+                && ev.win == self.win
+        }
+    }
+
+    /// 抬起的按键事件是否应结束本快捷键的按住状态。
+    pub fn releases(&self, ev: &Hotkey) -> bool {
+        if self.vk != 0 {
+            return ev.vk == self.vk;
+        }
+        match ev.vk {
+            VK_LCONTROL | VK_RCONTROL => self.ctrl,
+            VK_LMENU | VK_RMENU => self.alt,
+            VK_LSHIFT | VK_RSHIFT => self.shift,
+            VK_LWIN | VK_RWIN => self.win,
+            _ => false,
+        }
+    }
+}
+
+fn is_ctrl_key(vk: u32) -> bool {
+    matches!(vk, VK_LCONTROL | VK_RCONTROL)
+}
+fn is_alt_key(vk: u32) -> bool {
+    matches!(vk, VK_LMENU | VK_RMENU)
+}
+fn is_shift_key(vk: u32) -> bool {
+    matches!(vk, VK_LSHIFT | VK_RSHIFT)
+}
+fn is_win_key(vk: u32) -> bool {
+    matches!(vk, VK_LWIN | VK_RWIN)
+}
+fn is_modifier(vk: u32) -> bool {
+    is_ctrl_key(vk) || is_alt_key(vk) || is_shift_key(vk) || is_win_key(vk)
+}
+
+/// 默认快捷键：右 Alt。
+pub fn default_hotkey() -> Hotkey {
+    Hotkey {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        win: false,
+        vk: VK_RMENU,
+    }
+}
+
+/// 预设：Ctrl + Win（纯修饰键组合）。
+pub fn preset_ctrl_win() -> Hotkey {
+    Hotkey {
+        ctrl: true,
+        alt: false,
+        shift: false,
+        win: true,
+        vk: 0,
+    }
+}
+
+/// 预设：左 Alt。
+pub fn preset_lalt() -> Hotkey {
+    Hotkey {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        win: false,
+        vk: VK_LMENU,
     }
 }
 
@@ -72,7 +161,7 @@ pub fn parse(spec: &str) -> Option<Hotkey> {
             }
         }
     }
-    if !any || hk.vk == 0 {
+    if !any || (hk.vk == 0 && !hk.ctrl && !hk.alt && !hk.shift && !hk.win) {
         return None;
     }
     Some(hk)
@@ -93,7 +182,9 @@ pub fn format(hk: &Hotkey) -> String {
     if hk.win {
         parts.push("Win".into());
     }
-    parts.push(vk_name(hk.vk));
+    if hk.vk != 0 {
+        parts.push(vk_name(hk.vk));
+    }
     parts.join("+")
 }
 
@@ -277,29 +368,24 @@ pub fn spawn(
             }
 
             unsafe fn on_key(vk: u32, down: bool) {
-                use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+                let Some(bit) = mod_bit(vk) else { return on_key_state(vk, down) };
+                if down {
+                    MODS.fetch_or(bit, Ordering::SeqCst);
+                } else {
+                    MODS.fetch_and(!bit, Ordering::SeqCst);
+                }
+                on_key_state(vk, down);
+            }
 
-                let async_down = |key: u32| -> bool {
-                    (GetAsyncKeyState(key as i32) as u16 & 0x8000) != 0
-                };
-
-                let mut hk = Hotkey {
-                    ctrl: async_down(VK_LCONTROL) || async_down(VK_RCONTROL),
-                    alt: async_down(VK_LMENU) || async_down(VK_RMENU),
-                    shift: async_down(VK_LSHIFT) || async_down(VK_RSHIFT),
-                    win: async_down(VK_LWIN) || async_down(VK_RWIN),
+            unsafe fn on_key_state(vk: u32, down: bool) {
+                let m = MODS.load(Ordering::SeqCst);
+                let hk = Hotkey {
+                    ctrl: m & (MOD_LCTRL | MOD_RCTRL) != 0,
+                    alt: m & (MOD_LALT | MOD_RALT) != 0,
+                    shift: m & (MOD_LSHIFT | MOD_RSHIFT) != 0,
+                    win: m & (MOD_LWIN | MOD_RWIN) != 0,
                     vk,
                 };
-                // 修饰键自己按下时，AsyncKeyState 可能还没翻位，这里补上
-                if down {
-                    match vk {
-                        VK_LCONTROL | VK_RCONTROL => hk.ctrl = true,
-                        VK_LMENU | VK_RMENU => hk.alt = true,
-                        VK_LSHIFT | VK_RSHIFT => hk.shift = true,
-                        VK_LWIN | VK_RWIN => hk.win = true,
-                        _ => {}
-                    }
-                }
 
                 let Some(state) = STATE.get() else { return };
                 let Ok(state) = state.lock() else { return };
@@ -309,20 +395,35 @@ pub fn spawn(
                     (state.wake)();
                     return;
                 }
-                if down && state.recording.load(Ordering::SeqCst) {
-                    let is_modifier = matches!(
-                        vk,
-                        VK_LCONTROL | VK_RCONTROL | VK_LMENU | VK_RMENU | VK_LSHIFT | VK_RSHIFT | VK_LWIN | VK_RWIN
-                    );
-                    if !is_modifier {
-                        state.recording.store(false, Ordering::SeqCst);
-                        let _ = state.rec_tx.send(hk);
-                        (state.wake)();
-                        return;
-                    }
+                if down && state.recording.load(Ordering::SeqCst) && !is_modifier(vk) {
+                    state.recording.store(false, Ordering::SeqCst);
+                    let _ = state.rec_tx.send(hk);
+                    (state.wake)();
+                    return;
                 }
                 let _ = state.tx.send(KeyEv::Combo(hk, down));
                 (state.wake)();
+            }
+
+            // 初始化当前按住的修饰键（防止钩子安装前已按住的键丢失状态）
+            {
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+                let mut bits = 0u32;
+                for (key, bit) in [
+                    (VK_LCONTROL, MOD_LCTRL),
+                    (VK_RCONTROL, MOD_RCTRL),
+                    (VK_LMENU, MOD_LALT),
+                    (VK_RMENU, MOD_RALT),
+                    (VK_LSHIFT, MOD_LSHIFT),
+                    (VK_RSHIFT, MOD_RSHIFT),
+                    (VK_LWIN, MOD_LWIN),
+                    (VK_RWIN, MOD_RWIN),
+                ] {
+                    if (GetAsyncKeyState(key as i32) as u16 & 0x8000) != 0 {
+                        bits |= bit;
+                    }
+                }
+                MODS.store(bits, Ordering::SeqCst);
             }
 
             let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), std::ptr::null_mut(), 0);
@@ -349,6 +450,31 @@ pub fn spawn(
             Err(_) => Err("键盘钩子启动超时".to_string()),
         }
     }
+}
+
+const MOD_LCTRL: u32 = 1 << 0;
+const MOD_RCTRL: u32 = 1 << 1;
+const MOD_LALT: u32 = 1 << 2;
+const MOD_RALT: u32 = 1 << 3;
+const MOD_LSHIFT: u32 = 1 << 4;
+const MOD_RSHIFT: u32 = 1 << 5;
+const MOD_LWIN: u32 = 1 << 6;
+const MOD_RWIN: u32 = 1 << 7;
+
+static MODS: AtomicU32 = AtomicU32::new(0);
+
+fn mod_bit(vk: u32) -> Option<u32> {
+    Some(match vk {
+        VK_LCONTROL => MOD_LCTRL,
+        VK_RCONTROL => MOD_RCTRL,
+        VK_LMENU => MOD_LALT,
+        VK_RMENU => MOD_RALT,
+        VK_LSHIFT => MOD_LSHIFT,
+        VK_RSHIFT => MOD_RSHIFT,
+        VK_LWIN => MOD_LWIN,
+        VK_RWIN => MOD_RWIN,
+        _ => return None,
+    })
 }
 
 /// 当前是否处于录制状态（设置页录制快捷键时置真）。

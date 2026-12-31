@@ -6,26 +6,8 @@ use cpui::Ui;
 
 use crate::ui::i18n::tr;
 use crate::ui::Config;
-use crate::voice::history as history_store;
 use crate::voice::hotkey::{self, Hotkey};
 use crate::voice::{self, Settings as VoiceSettings, TriggerMode};
-
-/// 浮窗位置。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OverlayPos {
-    Center,
-    Bottom,
-}
-
-fn default_hotkey() -> Hotkey {
-    Hotkey {
-        ctrl: false,
-        alt: true,
-        shift: false,
-        win: false,
-        vk: 0x20, // Space
-    }
-}
 
 /// 设置页里可编辑的语音输入状态。
 pub struct VoiceUi {
@@ -39,11 +21,9 @@ pub struct VoiceUi {
     pub hold_ms: u32,
     pub device: Option<String>,
     pub lang: String,
-    pub pos: OverlayPos,
     pub preview: bool,
     pub strip_punct: bool,
     pub restore_clipboard: bool,
-    pub history: Vec<history_store::Item>,
     /// 有改动，需要写回配置
     pub dirty: bool,
     /// 改动需要重启语音服务（语言 / 设备 / 开关 / 模式）
@@ -52,11 +32,25 @@ pub struct VoiceUi {
 
 impl VoiceUi {
     pub fn new(cfg: &Config, rec_rx: Receiver<Hotkey>) -> Self {
-        let hotkey = cfg
+        // 旧版本默认 Alt+Space 迁移为新的默认快捷键右 Alt
+        let saved = cfg
             .voice_hotkey
             .as_deref()
-            .and_then(hotkey::parse)
-            .unwrap_or_else(default_hotkey);
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let is_legacy_default = saved.is_some_and(|s| s.eq_ignore_ascii_case("Alt+Space"));
+        let hotkey = match saved {
+            Some(_) if is_legacy_default => hotkey::default_hotkey(),
+            Some(s) => hotkey::parse(s).unwrap_or_else(hotkey::default_hotkey),
+            None => hotkey::default_hotkey(),
+        };
+        let hotkey_text = if is_legacy_default {
+            hotkey::format(&hotkey::default_hotkey())
+        } else {
+            saved
+                .map(str::to_string)
+                .unwrap_or_else(|| hotkey::format(&hotkey))
+        };
         let mode = match cfg.voice_mode.as_deref() {
             Some("ptt") => TriggerMode::PushToTalk,
             _ => TriggerMode::Auto,
@@ -65,11 +59,7 @@ impl VoiceUi {
             enabled: cfg.voice_enabled.unwrap_or(false),
             mode,
             hotkey,
-            hotkey_text: cfg
-                .voice_hotkey
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| hotkey::format(&hotkey)),
+            hotkey_text,
             recording: false,
             rec_rx,
             silence_ms: cfg.voice_silence_ms.unwrap_or(1200).clamp(600, 2500),
@@ -80,14 +70,9 @@ impl VoiceUi {
                 .clone()
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "zh".into()),
-            pos: match cfg.voice_pos.as_deref() {
-                Some("bottom") => OverlayPos::Bottom,
-                _ => OverlayPos::Center,
-            },
             preview: cfg.voice_preview.unwrap_or(true),
             strip_punct: cfg.voice_strip_punct.unwrap_or(true),
             restore_clipboard: cfg.voice_restore_clipboard.unwrap_or(true),
-            history: history_store::load(),
             dirty: false,
             restart: false,
         }
@@ -128,7 +113,6 @@ impl VoiceUi {
             self.hold_ms,
             self.device.clone(),
             self.lang.clone(),
-            self.pos,
             self.preview,
             self.strip_punct,
             self.restore_clipboard,
@@ -181,11 +165,29 @@ impl VoiceUi {
                             hotkey::set_recording(true);
                         }
                         if ui.button(tr("恢复默认")).small().clicked() {
-                            self.hotkey = default_hotkey();
+                            self.hotkey = hotkey::default_hotkey();
                             self.hotkey_text = hotkey::format(&self.hotkey);
                         }
                         if ui.button(tr("禁用")).small().clicked() {
                             self.hotkey_text.clear();
+                        }
+                    }
+                });
+
+                // 常用快捷键：点击即可切换
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text(tr("常用快捷键")).text_sm();
+                    for (label, preset) in [
+                        (tr("右Alt"), hotkey::default_hotkey()),
+                        (tr("Ctrl+Win"), hotkey::preset_ctrl_win()),
+                        (tr("左Alt"), hotkey::preset_lalt()),
+                    ] {
+                        let active = self.hotkey == preset && !self.hotkey_text.trim().is_empty();
+                        let b = ui.button(label).small();
+                        let b = if active { b.primary() } else { b.ghost() };
+                        if b.clicked() {
+                            self.hotkey = preset;
+                            self.hotkey_text = hotkey::format(&preset);
                         }
                     }
                 });
@@ -244,60 +246,9 @@ impl VoiceUi {
                     ui.progress(Some(level as f64)).w(120);
                 });
 
-                // 浮窗位置
-                ui.row().gap(8).items_center().children(|ui| {
-                    let mut pi = match self.pos {
-                        OverlayPos::Center => 0,
-                        OverlayPos::Bottom => 1,
-                    };
-                    let pos_opts = [(0usize, tr("屏幕正中")), (1, tr("屏幕底部居中"))];
-                    let sel = ui.select(&mut pi, &pos_opts).w(180);
-                    if sel.changed() {
-                        self.pos = if pi == 1 {
-                            OverlayPos::Bottom
-                        } else {
-                            OverlayPos::Center
-                        };
-                    }
-                    ui.text(tr("浮窗位置")).text_sm();
-                });
-
                 ui.checkbox(&mut self.preview, tr("浮窗显示流式预览字幕"));
                 ui.checkbox(&mut self.strip_punct, tr("自动去除句末标点（。，？！）"));
                 ui.checkbox(&mut self.restore_clipboard, tr("粘贴后恢复原剪贴板"));
-
-                // 历史
-                ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.text(tr("语音输入历史（最近 50 条）")).text_sm();
-                    ui.spacer();
-                    if ui.button(tr("清空")).small().clicked() {
-                        history_store::clear();
-                        self.history.clear();
-                    }
-                });
-                ui.scroll().h(150).w_fill().children(|ui| {
-                    ui.column().w_fill().gap(4).children(|ui| {
-                        if self.history.is_empty() {
-                            ui.text(tr("还没有语音输入记录")).muted().text_sm();
-                        }
-                        for it in self.history.iter() {
-                            ui.row().w_fill().items_center().gap(8).children(|ui| {
-                                ui.text(it.when.clone()).muted().text_sm();
-                                ui.text(it.text.clone());
-                                ui.spacer();
-                                if ui.button(tr("复制")).small().clicked() {
-                                    ui.copy_text(&it.text);
-                                }
-                                if ui.button(tr("上屏")).small().clicked() {
-                                    let text = it.text.clone();
-                                    std::thread::spawn(move || {
-                                        let _ = voice::paste::commit(&text, false);
-                                    });
-                                }
-                            });
-                        }
-                    });
-                });
             });
         });
 
@@ -311,15 +262,14 @@ impl VoiceUi {
             self.hold_ms,
             self.device.clone(),
             self.lang.clone(),
-            self.pos,
             self.preview,
             self.strip_punct,
             self.restore_clipboard,
         );
-        if self.hotkey_text != snap.2 {
-            if let Some(h) = hotkey::parse(&self.hotkey_text) {
-                self.hotkey = h;
-            }
+        if self.hotkey_text != snap.2
+            && let Some(h) = hotkey::parse(&self.hotkey_text)
+        {
+            self.hotkey = h;
         }
         if now != snap {
             self.dirty = true;
@@ -348,10 +298,6 @@ impl VoiceUi {
         cfg.voice_hold_ms = Some(self.hold_ms);
         cfg.voice_device = self.device.clone();
         cfg.voice_lang = Some(self.lang.clone());
-        cfg.voice_pos = Some(match self.pos {
-            OverlayPos::Center => "center".into(),
-            OverlayPos::Bottom => "bottom".into(),
-        });
         cfg.voice_preview = Some(self.preview);
         cfg.voice_strip_punct = Some(self.strip_punct);
         cfg.voice_restore_clipboard = Some(self.restore_clipboard);

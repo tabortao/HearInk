@@ -9,7 +9,7 @@ pub struct Item {
 }
 
 /// 最多保留的条数。
-pub const LIMIT: usize = 50;
+pub const LIMIT: usize = 100;
 
 fn path() -> Option<PathBuf> {
     let dir = dirs::config_dir()?.join("HearInk");

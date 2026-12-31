@@ -4,6 +4,7 @@ pub mod about;
 pub mod i18n;
 pub mod settings;
 pub mod stats;
+pub mod voice_history;
 pub mod voice_settings;
 pub mod voice_window;
 pub mod workbench;
@@ -84,8 +85,9 @@ pub struct Config {
     pub voice_hold_ms: Option<u32>,
     pub voice_device: Option<String>,
     pub voice_lang: Option<String>,
-    /// 浮窗位置："center" / "bottom"
-    pub voice_pos: Option<String>,
+    /// 浮窗上次拖动后的左上角坐标（逻辑像素）；为空时使用屏幕底部居中
+    pub voice_overlay_x: Option<f32>,
+    pub voice_overlay_y: Option<f32>,
     pub voice_preview: Option<bool>,
     pub voice_strip_punct: Option<bool>,
     pub voice_restore_clipboard: Option<bool>,
@@ -119,7 +121,8 @@ pub fn load_config() -> Config {
         voice_hold_ms: v.get("voice_hold_ms").and_then(|n| n.as_u64()).map(|n| n as u32),
         voice_device: v.get("voice_device").and_then(|s| s.as_str()).map(str::to_string),
         voice_lang: v.get("voice_lang").and_then(|s| s.as_str()).map(str::to_string),
-        voice_pos: v.get("voice_pos").and_then(|s| s.as_str()).map(str::to_string),
+        voice_overlay_x: v.get("voice_overlay_x").and_then(|n| n.as_f64()).map(|n| n as f32),
+        voice_overlay_y: v.get("voice_overlay_y").and_then(|n| n.as_f64()).map(|n| n as f32),
         voice_preview: v.get("voice_preview").and_then(|b| b.as_bool()),
         voice_strip_punct: v.get("voice_strip_punct").and_then(|b| b.as_bool()),
         voice_restore_clipboard: v.get("voice_restore_clipboard").and_then(|b| b.as_bool()),
@@ -147,6 +150,14 @@ pub fn save_language(lang: &str) {
     save_config(&cfg);
 }
 
+/// 只更新浮窗位置字段，其余配置保持不变。
+pub fn save_overlay_pos(pos: Option<(f32, f32)>) {
+    let mut cfg = load_config();
+    cfg.voice_overlay_x = pos.map(|p| p.0);
+    cfg.voice_overlay_y = pos.map(|p| p.1);
+    save_config(&cfg);
+}
+
 pub fn save_config(cfg: &Config) {
     let path = config_path();
     if let Some(parent) = path.parent() {
@@ -166,7 +177,8 @@ pub fn save_config(cfg: &Config) {
         "voice_hold_ms": cfg.voice_hold_ms,
         "voice_device": cfg.voice_device,
         "voice_lang": cfg.voice_lang,
-        "voice_pos": cfg.voice_pos,
+        "voice_overlay_x": cfg.voice_overlay_x,
+        "voice_overlay_y": cfg.voice_overlay_y,
         "voice_preview": cfg.voice_preview,
         "voice_strip_punct": cfg.voice_strip_punct,
         "voice_restore_clipboard": cfg.voice_restore_clipboard,

@@ -51,7 +51,7 @@ pub struct Settings {
 
 impl Settings {
     pub fn new(cfg: Config) -> Self {
-        let minimize_to_tray = cfg.minimize_to_tray.unwrap_or(false);
+        let minimize_to_tray = cfg.minimize_to_tray.unwrap_or(true);
         let model_dir = cfg
             .model_dir
             .filter(|s| !s.trim().is_empty())
@@ -83,27 +83,27 @@ impl Settings {
             match ev {
                 DlEvent::Done(f) => {
                     self.notice =
-                        Some((t("{} 已下载并解压完成", &[&models::final_name(&f)]), false));
+                        Some((t("{} 已下载并解压完成", &[models::final_name(&f)]), false));
                 }
                 DlEvent::Failed(f, e) => {
-                    self.notice = Some((tr("{} 下载失败：{e}").replace("{}", &models::final_name(&f)).replace("{e}", &e), true));
+                    self.notice = Some((tr("{} 下载失败：{e}").replace("{}", models::final_name(&f)).replace("{e}", &e), true));
                 }
             }
         }
 
-        if let Some(rx) = &self.listing_rx {
-            if let Ok(res) = rx.try_recv() {
-                self.listing_rx = None;
-                self.listing_loading = false;
-                match res {
-                    Ok(entries) => {
-                        for e in entries {
-                            self.sizes.insert(e.file, e.size);
-                        }
-                        self.listing_error = None;
+        if let Some(rx) = &self.listing_rx
+            && let Ok(res) = rx.try_recv()
+        {
+            self.listing_rx = None;
+            self.listing_loading = false;
+            match res {
+                Ok(entries) => {
+                    for e in entries {
+                        self.sizes.insert(e.file, e.size);
                     }
-                    Err(e) => self.listing_error = Some(e),
+                    self.listing_error = None;
                 }
+                Err(e) => self.listing_error = Some(e),
             }
         }
     }
@@ -172,7 +172,8 @@ impl Settings {
             voice_hold_ms: prev.voice_hold_ms,
             voice_device: prev.voice_device,
             voice_lang: prev.voice_lang,
-            voice_pos: prev.voice_pos,
+            voice_overlay_x: prev.voice_overlay_x,
+            voice_overlay_y: prev.voice_overlay_y,
             voice_preview: prev.voice_preview,
             voice_strip_punct: prev.voice_strip_punct,
             voice_restore_clipboard: prev.voice_restore_clipboard,
@@ -218,10 +219,10 @@ impl Settings {
             });
             ui.scroll().w_fill().h_fill().children(|ui| {
             ui.column().w_fill().gap(16).children(|ui| {
-                if self.tab == SettingsTab::Voice {
-                    if let Some((v, devices, shared)) = voice_opt.as_mut() {
-                        v.view(ui, *shared, *devices);
-                    }
+                if self.tab == SettingsTab::Voice
+                    && let Some((v, devices, shared)) = voice_opt.as_mut()
+                {
+                    v.view(ui, shared, devices);
                 }
 
                 // —— 语言模型 ——
@@ -359,7 +360,7 @@ impl Settings {
         for file in to_delete {
             models::delete_model(&self.model_dir, &file);
             self.status.lock().unwrap().remove(&file);
-            self.notice = Some((t("已删除 {}", &[&models::final_name(&file)]), false));
+            self.notice = Some((t("已删除 {}", &[models::final_name(&file)]), false));
         }
         for file in to_download {
             self.start_download(&file, waker.clone());
