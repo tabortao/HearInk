@@ -3,14 +3,19 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use cpui::{App, AppControl, Appearance, Bitmap, IconName, ToastPosition, Ui, Waker, Window};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::ui::i18n::{self, tr};
+use crate::ui::voice_settings::{OverlayPos, VoiceUi};
+use crate::ui::voice_window::Overlay;
 use crate::ui::{self, Settings, Stats, Workbench, about, is_audio_path};
+use crate::voice;
+use crate::voice::hotkey::{self, Hotkey};
 
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
@@ -24,6 +29,7 @@ enum Page {
 enum TrayEv {
     Show,
     Settings,
+    Voice,
     Quit,
 }
 
@@ -49,6 +55,40 @@ pub struct HearInk {
     show_flag: Arc<AtomicBool>,
     /// 单实例监听线程是否已启动。
     listener_started: bool,
+
+    // —— 全局语音输入 ——
+    /// 常驻的采集 + 识别服务
+    voice: Option<voice::Service>,
+    /// 服务与设置页共享的浮窗状态（常驻，服务未启动时也可读）
+    voice_shared: Arc<voice::Shared>,
+    /// 设置页的语音输入状态
+    voice_ui: VoiceUi,
+    /// 键盘钩子事件
+    vkey_rx: Receiver<hotkey::KeyEv>,
+    /// 快捷键录制通道（重建时复用）
+    #[allow(dead_code)]
+    vrec_tx: Sender<Hotkey>,
+    /// 键盘钩子线程
+    #[allow(dead_code)]
+    vhotkey: Option<hotkey::Listener>,
+    /// 是否处于「录制快捷键」状态
+    vrecording: Arc<AtomicBool>,
+    /// 首帧 ui() 拿到的 Waker 存这里，供键盘钩子线程唤醒界面
+    vkey_wake: Arc<Mutex<Option<Waker>>>,
+    /// 浮窗波浪动画
+    overlay: Overlay,
+    /// 浮窗窗口已打开
+    overlay_open: bool,
+    /// 浮窗已设样式与位置
+    overlay_styled: bool,
+    /// 自动模式：正在录音
+    auto_active: bool,
+    /// 按住说话：等待长按阈值
+    ptt_pending: Option<std::time::Instant>,
+    /// 按住说话：已开始录音
+    ptt_active: bool,
+    /// 可用麦克风列表
+    voice_devices: Vec<String>,
 }
 
 impl HearInk {
@@ -58,7 +98,26 @@ impl HearInk {
         let icon = Bitmap::from_png(include_bytes!("../assets/icon.png")).ok();
         let theme = cfg.theme.clone();
         let sidebar_collapsed = cfg.sidebar_collapsed.unwrap_or(false);
-        Self {
+
+        let (vkey_tx, vkey_rx) = channel::<hotkey::KeyEv>();
+        let (vrec_tx, vrec_rx) = channel::<Hotkey>();
+        let vrecording = Arc::new(AtomicBool::new(false));
+        let vkey_wake: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
+        let vhotkey = {
+            let slot = vkey_wake.clone();
+            let wake = Arc::new(move || {
+                if let Ok(g) = slot.lock() {
+                    if let Some(w) = g.as_ref() {
+                        w.wake();
+                    }
+                }
+            });
+            hotkey::spawn(vkey_tx, vrec_tx.clone(), vrecording.clone(), wake).ok()
+        };
+        let voice_ui = VoiceUi::new(&cfg, vrec_rx);
+        let voice_devices = voice::capture::input_devices();
+        let voice_shared = voice::Shared::new();
+        let mut me = Self {
             page: Page::Workbench,
             wb: Workbench::new(),
             st: Settings::new(cfg),
@@ -74,7 +133,24 @@ impl HearInk {
             sidebar_collapsed,
             show_flag: Arc::new(AtomicBool::new(false)),
             listener_started: false,
-        }
+            voice: None,
+            voice_shared,
+            voice_ui,
+            vkey_rx,
+            vrec_tx,
+            vhotkey,
+            vrecording,
+            vkey_wake,
+            overlay: Overlay::new(),
+            overlay_open: false,
+            overlay_styled: false,
+            auto_active: false,
+            ptt_pending: None,
+            ptt_active: false,
+            voice_devices,
+        };
+        let _ = &mut me.voice_ui;
+        me
     }
 
     /// 创建系统托盘图标与右键菜单（显示主窗口 / 退出）。
@@ -90,9 +166,11 @@ impl HearInk {
         let menu = Menu::new();
         let show = MenuItem::with_id("show", tr("显示页面"), true, None);
         let settings = MenuItem::with_id("settings", tr("设置"), true, None);
+        let voice = MenuItem::with_id("voice", tr("启用 / 停用语音输入"), true, None);
         let quit = MenuItem::with_id("quit", tr("退出"), true, None);
         let _ = menu.append(&show);
         let _ = menu.append(&settings);
+        let _ = menu.append(&voice);
         let _ = menu.append(&quit);
 
         // tray-icon 设置了 handler 后就不再往 receiver 通道发事件，所以自己建一条通道转发。
@@ -117,6 +195,7 @@ impl HearInk {
             let ev = match e.id().0.as_str() {
                 "show" => TrayEv::Show,
                 "settings" => TrayEv::Settings,
+                "voice" => TrayEv::Voice,
                 "quit" => TrayEv::Quit,
                 _ => return,
             };
@@ -140,11 +219,175 @@ impl HearInk {
             Err(_) => false,
         }
     }
+    fn start_voice(&mut self, waker: Waker) {
+        if self.voice.is_some() {
+            return;
+        }
+        let cfg = self.voice_ui.to_voice_settings(self.st.threads as usize);
+        match voice::Service::start_with(cfg, self.st.model_dir.clone(), waker, self.voice_shared.clone()) {
+            Ok(s) => self.voice = Some(s),
+            Err(e) => self.toast = Some((format!("语音输入启动失败：{e}"), true)),
+        }
+    }
+
+    fn restart_voice(&mut self, waker: Waker) {
+        self.voice = None;
+        if self.voice_ui.enabled {
+            self.start_voice(waker);
+        }
+    }
+
+    fn render_overlay(&mut self, ui: &mut Ui<'_>) {
+        if !self.overlay_styled {
+            self.overlay_styled = true;
+            style_no_activate(ui);
+            place_overlay(ui, self.voice_ui.pos);
+        }
+        if let Some(svc) = &self.voice {
+            self.overlay.view(ui, &svc.shared, self.voice_ui.preview);
+        }
+    }
+
+    fn begin_voice(&mut self, app: &mut AppControl<'_>) {
+        if self.voice.is_none() {
+            self.start_voice(app.waker());
+        }
+        let cfg = self.voice_ui.to_voice_settings(self.st.threads as usize);
+        if let Some(s) = &self.voice {
+            s.begin(cfg);
+        }
+        app.open_window(Window::named("voice"), overlay_options());
+        self.overlay_open = true;
+    }
+
+    fn finish_voice(&mut self) {
+        if let Some(s) = &self.voice {
+            s.end();
+        }
+    }
+
+    fn end_overlay(&mut self, app: &mut AppControl<'_>) {
+        if self.overlay_open {
+            app.hide_window(Window::named("voice"));
+            self.overlay_open = false;
+        }
+        self.overlay_styled = false;
+    }
+
+    fn toggle_auto(&mut self, app: &mut AppControl<'_>) {
+        if self.auto_active {
+            self.finish_voice();
+            self.auto_active = false;
+        } else {
+            self.begin_voice(app);
+            self.auto_active = true;
+        }
+    }
+
+    fn voice_active(&self) -> bool {
+        self.auto_active || self.ptt_active || self.overlay_open
+    }
+
+    fn handle_voice(&mut self, app: &mut AppControl<'_>) {
+        let kevs: Vec<hotkey::KeyEv> = self.vkey_rx.try_iter().collect();
+        for ev in kevs {
+            match ev {
+                hotkey::KeyEv::Esc => {
+                    if self.voice_active() {
+                        if let Some(s) = &self.voice {
+                            s.cancel();
+                        }
+                    }
+                }
+                hotkey::KeyEv::Combo(hk, down) => {
+                    if !self.voice_ui.enabled || hk != self.voice_ui.hotkey {
+                        continue;
+                    }
+                    match self.voice_ui.mode {
+                        voice::TriggerMode::Auto => {
+                            if down {
+                                self.toggle_auto(app);
+                            }
+                        }
+                        voice::TriggerMode::PushToTalk => {
+                            if down {
+                                self.ptt_pending = Some(std::time::Instant::now());
+                                self.ptt_active = false;
+                            } else if self.ptt_active {
+                                self.finish_voice();
+                                self.ptt_active = false;
+                                self.ptt_pending = None;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(t0) = self.ptt_pending {
+            if !self.ptt_active && t0.elapsed().as_millis() as u32 >= self.voice_ui.hold_ms {
+                self.begin_voice(app);
+                self.ptt_active = true;
+            }
+        }
+        let evs: Vec<voice::Event> = match &self.voice {
+            Some(s) => s.events.try_iter().collect(),
+            None => Vec::new(),
+        };
+        for ev in evs {
+            match ev {
+                voice::Event::Done { text, elapsed } => {
+                    if text.trim().is_empty() {
+                        self.toast = Some((tr("没有识别到语音内容"), true));
+                    } else {
+                        let restore = self.voice_ui.restore_clipboard;
+                        let t2 = text.clone();
+                        std::thread::spawn(move || {
+                            let _ = voice::paste::commit(&t2, restore);
+                        });
+                        voice::history::push(&text);
+                        self.voice_ui.history = voice::history::load();
+                        self.toast = Some((
+                            format!("{}（{} 秒）", tr("已粘贴识别结果"), elapsed.round() as i64),
+                            false,
+                        ));
+                    }
+                    self.auto_active = false;
+                    self.ptt_active = false;
+                    self.ptt_pending = None;
+                    self.end_overlay(app);
+                }
+                voice::Event::Cancelled => {
+                    self.auto_active = false;
+                    self.ptt_active = false;
+                    self.ptt_pending = None;
+                    self.end_overlay(app);
+                }
+                voice::Event::Error(m) => {
+                    self.toast = Some((m, true));
+                    self.auto_active = false;
+                    self.ptt_active = false;
+                    self.ptt_pending = None;
+                    self.end_overlay(app);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 impl App for HearInk {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         let waker = ui.waker();
+        if let Ok(mut g) = self.vkey_wake.lock() {
+            if g.is_none() {
+                *g = Some(waker.clone());
+            }
+        }
+        if ui.window() == Window::named("voice") {
+            self.render_overlay(ui);
+            return;
+        }
+        let _ = &self.vrecording;
         ui.set_toast_position(ToastPosition::TopRight);
         if !self.theme_applied {
             self.theme_applied = true;
@@ -311,7 +554,13 @@ impl App for HearInk {
                             }
                         }
                         Page::Settings => {
-                            self.st.view(ui, &waker);
+                            let shared = self.voice_shared.clone();
+                            let v = Some((
+                                &mut self.voice_ui,
+                                self.voice_devices.as_slice(),
+                                shared.as_ref(),
+                            ));
+                            self.st.view(ui, &waker, v);
                         }
                         Page::Stats => {
                             self.stats.view(ui);
@@ -322,6 +571,15 @@ impl App for HearInk {
                     }
                 });
         });
+
+        if self.voice_ui.dirty {
+            self.voice_ui.dirty = false;
+            self.voice_ui.save();
+        }
+        if self.voice_ui.restart {
+            self.voice_ui.restart = false;
+            self.restart_voice(ui.waker());
+        }
 
         if toggle_lang {
             let en = !i18n::is_en();
@@ -360,6 +618,10 @@ impl App for HearInk {
             self.listener_started = true;
             crate::single::start_listener(self.show_flag.clone(), app.waker());
         }
+        if self.voice_ui.enabled && self.voice.is_none() {
+            self.start_voice(app.waker());
+        }
+        self.handle_voice(app);
         if self.show_flag.swap(false, Ordering::SeqCst) {
             app.show_window(Window::MAIN);
             app.focus_window(Window::MAIN);
@@ -383,6 +645,17 @@ impl App for HearInk {
                     self.page = Page::Settings;
                     app.show_window(Window::MAIN);
                     app.focus_window(Window::MAIN);
+                }
+                TrayEv::Voice => {
+                    self.voice_ui.enabled = !self.voice_ui.enabled;
+                    self.voice_ui.save();
+                    self.restart_voice(app.waker());
+                    let msg = if self.voice_ui.enabled {
+                        tr("语音输入已启用")
+                    } else {
+                        tr("语音输入已停用")
+                    };
+                    self.toast = Some((msg, false));
                 }
                 TrayEv::Quit => {
                     self.tray = None;
@@ -413,5 +686,55 @@ impl App for HearInk {
         } else {
             true
         }
+    }
+}
+
+fn overlay_options() -> cpui::Options {
+    cpui::Options::new("HearInk")
+        .size(240, 56)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .click_through(true)
+        .resizable(false)
+}
+
+fn place_overlay(ui: &mut Ui<'_>, pos: OverlayPos) {
+    let area = ui
+        .window_monitor()
+        .map(|m| m.work_area)
+        .or_else(|| ui.monitors().iter().find(|m| m.primary).map(|m| m.work_area));
+    if let Some(wa) = area {
+        let x = wa.x + (wa.w - 240.0) * 0.5;
+        let y = match pos {
+            OverlayPos::Center => wa.y + (wa.h - 56.0) * 0.5,
+            OverlayPos::Bottom => wa.y + wa.h - 56.0 - 72.0,
+        };
+        ui.set_window_position(x, y);
+    }
+}
+
+fn style_no_activate(ui: &mut Ui<'_>) {
+    #[cfg(windows)]
+    {
+        use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = ui.window_handle() {
+            if let RawWindowHandle::Win32(w) = handle.as_raw() {
+                let hwnd = w.hwnd.get() as *mut core::ffi::c_void;
+                unsafe {
+                    use windows_sys::Win32::UI::WindowsAndMessaging::{
+                        GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE,
+                        WS_EX_TOOLWINDOW,
+                    };
+                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    let add = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize;
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | add);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ui;
     }
 }

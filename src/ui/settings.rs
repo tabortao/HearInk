@@ -21,7 +21,15 @@ struct Row {
     sub: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Voice,
+    Models,
+    Basic,
+}
+
 pub struct Settings {
+    pub tab: SettingsTab,
     pub model_dir: PathBuf,
     model_dir_input: String,
     pub threads: u32,
@@ -53,6 +61,7 @@ impl Settings {
         let threads = cfg.threads.unwrap_or(4).clamp(1, max);
         let (dl_tx, dl_rx) = channel();
         Self {
+            tab: SettingsTab::Voice,
             model_dir_input: model_dir.display().to_string(),
             model_dir,
             threads,
@@ -148,17 +157,35 @@ impl Settings {
     }
 
     pub fn save_settings(&self) {
+        let prev = load_config();
         save_config(&Config {
             model_dir: Some(self.model_dir.display().to_string()),
             threads: Some(self.threads),
             minimize_to_tray: Some(self.minimize_to_tray),
-            theme: load_config().theme,
-            sidebar_collapsed: load_config().sidebar_collapsed,
-            language: load_config().language,
+            theme: prev.theme,
+            sidebar_collapsed: prev.sidebar_collapsed,
+            language: prev.language,
+            voice_enabled: prev.voice_enabled,
+            voice_mode: prev.voice_mode,
+            voice_hotkey: prev.voice_hotkey,
+            voice_silence_ms: prev.voice_silence_ms,
+            voice_hold_ms: prev.voice_hold_ms,
+            voice_device: prev.voice_device,
+            voice_lang: prev.voice_lang,
+            voice_pos: prev.voice_pos,
+            voice_preview: prev.voice_preview,
+            voice_strip_punct: prev.voice_strip_punct,
+            voice_restore_clipboard: prev.voice_restore_clipboard,
         });
     }
 
-    pub fn view(&mut self, ui: &mut Ui<'_>, waker: &Waker) {
+    pub fn view(
+        &mut self,
+        ui: &mut Ui<'_>,
+        waker: &Waker,
+        voice: Option<(&mut crate::ui::voice_settings::VoiceUi, &[String], &crate::voice::Shared)>,
+    ) {
+        let mut voice_opt = voice;
         if !self.listing_started {
             self.listing_started = true;
             self.start_listing(waker.clone());
@@ -173,9 +200,32 @@ impl Settings {
         let threads_before = self.threads;
         let tray_before = self.minimize_to_tray;
 
-        ui.scroll().w_fill().h_fill().children(|ui| {
+        ui.row().w_fill().h_fill().gap(16).children(|ui| {
+            // 左侧子导航
+            ui.column().w(132).h_fill().gap(6).children(|ui| {
+                let tabs = [
+                    (SettingsTab::Voice, tr("语音输入")),
+                    (SettingsTab::Models, tr("语言模型")),
+                    (SettingsTab::Basic, tr("基础设置")),
+                ];
+                for (tab, label) in tabs {
+                    let b = ui.button(label).w_fill();
+                    let b = if self.tab == tab { b.primary() } else { b.ghost() };
+                    if b.clicked() {
+                        self.tab = tab;
+                    }
+                }
+            });
+            ui.scroll().w_fill().h_fill().children(|ui| {
             ui.column().w_fill().gap(16).children(|ui| {
+                if self.tab == SettingsTab::Voice {
+                    if let Some((v, devices, shared)) = voice_opt.as_mut() {
+                        v.view(ui, *shared, *devices);
+                    }
+                }
+
                 // —— 语言模型 ——
+                if self.tab == SettingsTab::Models {
                 ui.card().w_fill().children(|ui| {
                     ui.column().w_fill().gap(10).children(|ui| {
                         ui.heading(tr("语言模型"));
@@ -249,7 +299,10 @@ impl Settings {
                     });
                 });
 
+                }
+
                 // —— 基础设置 ——
+                if self.tab == SettingsTab::Basic {
                 ui.card().w_fill().children(|ui| {
                     ui.column().w_fill().gap(10).children(|ui| {
                         ui.heading(tr("基础设置"));
@@ -271,7 +324,9 @@ impl Settings {
                         ui.checkbox(&mut self.minimize_to_tray, tr("关闭窗口时最小化到系统托盘"));
                     });
                 });
+                }
 
+            });
             });
         });
 

@@ -4,6 +4,8 @@ pub mod about;
 pub mod i18n;
 pub mod settings;
 pub mod stats;
+pub mod voice_settings;
+pub mod voice_window;
 pub mod workbench;
 
 pub use settings::Settings;
@@ -71,6 +73,22 @@ pub struct Config {
     pub sidebar_collapsed: Option<bool>,
     /// 界面语言："zh" / "en"；为空为中文。
     pub language: Option<String>,
+
+    // —— 全局语音输入 ——
+    pub voice_enabled: Option<bool>,
+    /// "auto"（自动停顿）/ "ptt"（按住说话）
+    pub voice_mode: Option<String>,
+    /// 全局快捷键，如 "Alt+Space"
+    pub voice_hotkey: Option<String>,
+    pub voice_silence_ms: Option<u32>,
+    pub voice_hold_ms: Option<u32>,
+    pub voice_device: Option<String>,
+    pub voice_lang: Option<String>,
+    /// 浮窗位置："center" / "bottom"
+    pub voice_pos: Option<String>,
+    pub voice_preview: Option<bool>,
+    pub voice_strip_punct: Option<bool>,
+    pub voice_restore_clipboard: Option<bool>,
 }
 
 fn config_path() -> PathBuf {
@@ -94,6 +112,17 @@ pub fn load_config() -> Config {
         theme: v.get("theme").and_then(|t| t.as_str()).map(str::to_string),
         sidebar_collapsed: v.get("sidebar_collapsed").and_then(|b| b.as_bool()),
         language: v.get("language").and_then(|l| l.as_str()).map(str::to_string),
+        voice_enabled: v.get("voice_enabled").and_then(|b| b.as_bool()),
+        voice_mode: v.get("voice_mode").and_then(|s| s.as_str()).map(str::to_string),
+        voice_hotkey: v.get("voice_hotkey").and_then(|s| s.as_str()).map(str::to_string),
+        voice_silence_ms: v.get("voice_silence_ms").and_then(|n| n.as_u64()).map(|n| n as u32),
+        voice_hold_ms: v.get("voice_hold_ms").and_then(|n| n.as_u64()).map(|n| n as u32),
+        voice_device: v.get("voice_device").and_then(|s| s.as_str()).map(str::to_string),
+        voice_lang: v.get("voice_lang").and_then(|s| s.as_str()).map(str::to_string),
+        voice_pos: v.get("voice_pos").and_then(|s| s.as_str()).map(str::to_string),
+        voice_preview: v.get("voice_preview").and_then(|b| b.as_bool()),
+        voice_strip_punct: v.get("voice_strip_punct").and_then(|b| b.as_bool()),
+        voice_restore_clipboard: v.get("voice_restore_clipboard").and_then(|b| b.as_bool()),
     }
 }
 
@@ -130,6 +159,17 @@ pub fn save_config(cfg: &Config) {
         "theme": cfg.theme,
         "sidebar_collapsed": cfg.sidebar_collapsed,
         "language": cfg.language,
+        "voice_enabled": cfg.voice_enabled,
+        "voice_mode": cfg.voice_mode,
+        "voice_hotkey": cfg.voice_hotkey,
+        "voice_silence_ms": cfg.voice_silence_ms,
+        "voice_hold_ms": cfg.voice_hold_ms,
+        "voice_device": cfg.voice_device,
+        "voice_lang": cfg.voice_lang,
+        "voice_pos": cfg.voice_pos,
+        "voice_preview": cfg.voice_preview,
+        "voice_strip_punct": cfg.voice_strip_punct,
+        "voice_restore_clipboard": cfg.voice_restore_clipboard,
     });
     if let Ok(text) = serde_json::to_string_pretty(&v) {
         let _ = std::fs::write(path, text);

@@ -6,3 +6,4 @@ pub mod export;
 pub mod models;
 pub mod single;
 pub mod ui;
+pub mod voice;
