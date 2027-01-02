@@ -1,0 +1,12 @@
+[package]
+name = "chibi-tts"
+description = "The chibi-tts voice model (ids and pitch marks to speech)"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+chibi-core = { path = "../chibi-core" }

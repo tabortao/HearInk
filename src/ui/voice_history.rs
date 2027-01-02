@@ -1,5 +1,7 @@
 //! 语音输入历史页面：展示最近 100 条语音上屏文本，支持复制、重新上屏与清空。
 
+use std::path::Path;
+
 use cpui::Ui;
 
 use crate::ui::i18n::tr;
@@ -26,7 +28,7 @@ impl VoiceHistory {
         self.items = history::load();
     }
 
-    pub fn view(&mut self, ui: &mut Ui<'_>) {
+    pub fn view(&mut self, ui: &mut Ui<'_>, model_dir: &Path) {
         let mut clear = false;
         ui.column().w_fill().h_fill().gap(12).children(|ui| {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
@@ -69,6 +71,43 @@ impl VoiceHistory {
                                         std::thread::spawn(move || {
                                             let _ = voice::paste::commit(&text, false);
                                         });
+                                    }
+                                    let playing = crate::tts::is_active();
+                                    let read_label =
+                                        if playing { tr("停止朗读") } else { tr("朗读") };
+                                    if ui.button(read_label).small().clicked() {
+                                        if playing {
+                                            crate::tts::stop();
+                                        } else {
+                                            let cfg = crate::ui::load_config();
+                                            let voice = cfg.tts_voice.unwrap_or_default();
+                                            let speed = cfg
+                                                .tts_speed
+                                                .unwrap_or(crate::tts::DEFAULT_SPEED);
+                                            let pack = crate::models::tts_voice_file(&voice)
+                                                .or_else(|| {
+                                                    crate::models::tts_voice_file(
+                                                        crate::tts::DEFAULT_VOICE,
+                                                    )
+                                                });
+                                            match pack {
+                                                Some(p) if !model_dir.join(p.file).exists() => {
+                                                    crate::tts::set_notice(
+                                                        crate::ui::i18n::t(
+                                                            "缺少音色模型 {}，请先在设置页下载",
+                                                            &[p.file],
+                                                        ),
+                                                        true,
+                                                    );
+                                                }
+                                                _ => crate::tts::speak(
+                                                    &it.text,
+                                                    model_dir,
+                                                    &voice,
+                                                    speed,
+                                                ),
+                                            }
+                                        }
                                     }
                                 });
                                 ui.text(it.text.clone()).text_size(14);

@@ -11,7 +11,7 @@ use std::sync::mpsc::channel;
 use std::time::Instant;
 
 use hearink::asr::{self, AsrMsg, AsrSink, Segment};
-use hearink::{export, models, ui};
+use hearink::{export, models, tts, ui};
 
 /// 退出码。
 const EXIT_OK: i32 = 0;
@@ -37,6 +37,12 @@ struct Opts {
     json: bool,
     list_models: bool,
     list_langs: bool,
+    list_voices: bool,
+    // —— 语音合成 ——
+    tts: bool,
+    text: Option<String>,
+    voice: String,
+    speed: f32,
 }
 
 impl Default for Opts {
@@ -47,6 +53,14 @@ impl Default for Opts {
             .map(PathBuf::from)
             .unwrap_or_else(ui::default_model_dir);
         let threads = cfg.threads.unwrap_or(4).clamp(1, ui::max_threads());
+        let voice = cfg
+            .tts_voice
+            .filter(|v| models::tts_voice_file(v).is_some())
+            .unwrap_or_else(|| tts::DEFAULT_VOICE.to_string());
+        let speed = cfg
+            .tts_speed
+            .unwrap_or(tts::DEFAULT_SPEED)
+            .clamp(0.25, 4.0);
         Self {
             files: Vec::new(),
             lang: "auto".to_string(),
@@ -59,6 +73,11 @@ impl Default for Opts {
             json: false,
             list_models: false,
             list_langs: false,
+            list_voices: false,
+            tts: false,
+            text: None,
+            voice,
+            speed,
         }
     }
 }
@@ -83,10 +102,11 @@ impl CliErr {
 
 fn usage_text() -> String {
     format!(
-        "HearInk CLI {VERSION} — 终端音视频转文字 / 字幕\n\
+        "HearInk CLI {VERSION} — 终端音视频转文字 / 字幕 / 语音合成\n\
 \n\
 用法：\n\
   hearink-cli [选项] <文件>...\n\
+  hearink-cli --tts (--text <文本> | <文本文件>...) [选项]\n\
 \n\
 选项：\n\
   -l, --lang <代码>     识别语言：auto | zh | en | ...（默认 auto，自动检测）\n\
@@ -97,8 +117,16 @@ fn usage_text() -> String {
       --download         缺少模型时自动下载\n\
       --json             输出 JSON（等同于 -f json；进度也以 JSON 写 stderr）\n\
   -q, --quiet           不输出进度信息\n\
-      --list-models     列出语言包及本地是否已下载\n\
+      --list-models     列出语言包 / 语音模型及本地是否已下载\n\
       --list-langs      列出支持的语种代码\n\
+      --list-voices     列出可用的语音合成音色\n\
+\n\
+语音合成：\n\
+      --tts              启用语音合成（输出 WAV，24 kHz 单声道）\n\
+      --text <文本>      要合成的文本（自动启用 --tts）\n\
+      --voice <代号>     音色：suqing | linxi | luchuan（默认取设置）\n\
+      --speed <倍率>     语速 0.25 – 4.0（默认取设置，通常 1.0）\n\
+\n\
   -h, --help            显示帮助\n\
   -V, --version         显示版本\n\
 \n\
@@ -107,6 +135,8 @@ fn usage_text() -> String {
   hearink-cli -f srt -o demo.srt demo.mp3\n\
   hearink-cli --json -o out/ a.mp3 b.mp4\n\
   hearink-cli -l zh --download lecture.m4a\n\
+  hearink-cli --tts --text \"你好，欢迎使用听墨。\" -o hello.wav\n\
+  hearink-cli --tts --voice linxi --speed 1.2 -o out/ note.md\n\
 \n\
 退出码：0 成功，1 失败，2 参数错误，3 缺少模型\n"
     )
@@ -131,7 +161,12 @@ fn run() -> i32 {
         list_models(&opts.model_dir);
         return EXIT_OK;
     }
-    if opts.files.is_empty() {
+    if opts.list_voices {
+        list_voices(&opts.model_dir);
+        return EXIT_OK;
+    }
+    let is_tts = opts.tts || opts.text.is_some();
+    if !is_tts && opts.files.is_empty() {
         eprintln!("错误：没有指定输入文件。");
         eprintln!("{}", usage_text());
         return EXIT_USAGE;
@@ -143,7 +178,12 @@ fn run() -> i32 {
         tty: std::io::stderr().is_terminal(),
     };
 
-    match run_all(&opts, &ui) {
+    let res = if is_tts {
+        run_tts(&opts, &ui)
+    } else {
+        run_all(&opts, &ui)
+    };
+    match res {
         Ok(()) => EXIT_OK,
         Err(e) => {
             if ui.json {
@@ -191,6 +231,31 @@ fn parse_args() -> Result<Option<Opts>, CliErr> {
             "-q" | "--quiet" => o.quiet = true,
             "--list-models" => o.list_models = true,
             "--list-langs" => o.list_langs = true,
+            "--list-voices" => o.list_voices = true,
+            "--tts" => o.tts = true,
+            "--text" => {
+                o.text = Some(next_value(&mut it, "--text")?);
+                o.tts = true;
+            }
+            "--voice" => {
+                let v = next_value(&mut it, "--voice")?.trim().to_ascii_lowercase();
+                if models::tts_voice_file(&v).is_none() {
+                    return Err(CliErr::usage(format!(
+                        "不支持的音色：{v}（可选 suqing / linxi / luchuan）"
+                    )));
+                }
+                o.voice = v;
+            }
+            "--speed" => {
+                let v = next_value(&mut it, "--speed")?;
+                let s: f32 = v
+                    .parse()
+                    .map_err(|_| CliErr::usage(format!("语速不是数字：{v}")))?;
+                if !s.is_finite() || s <= 0.0 {
+                    return Err(CliErr::usage(format!("语速必须为正数：{v}")));
+                }
+                o.speed = s.clamp(0.25, 4.0);
+            }
             "--" => {
                 for rest in it.by_ref() {
                     o.files.push(PathBuf::from(rest));
@@ -239,6 +304,46 @@ fn list_models(dir: &Path) {
         };
         println!("{mark:<24} {size:<10} {title}  [{}]", models::final_name(file));
     }
+    println!();
+    println!("语音合成模型：");
+    for pack in models::TTS_VOICES {
+        let code = pack.file.split('-').nth(3).unwrap_or("");
+        let path = dir.join(pack.file);
+        let (mark, size) = match std::fs::metadata(&path) {
+            Ok(m) => ("已就绪", models::human_size(m.len())),
+            Err(_) => ("未下载", "-".to_string()),
+        };
+        println!("{mark:<24} {size:<10} {}（{code}）  [{}]", pack.title, pack.file);
+    }
+    let yomi_path = dir.join(models::TTS_YOMI_FILE);
+    let (mark, size) = match std::fs::metadata(&yomi_path) {
+        Ok(m) => ("已就绪", models::human_size(m.len())),
+        Err(_) => ("未下载（可选）", "-".to_string()),
+    };
+    println!(
+        "{mark:<24} {size:<10} 神经注音模型  [{}]",
+        models::TTS_YOMI_FILE
+    );
+}
+
+fn list_voices(dir: &Path) {
+    println!("{:<10} {:<12} {}", "状态", "代号", "音色");
+    for pack in models::TTS_VOICES {
+        let code = pack.file.split('-').nth(3).unwrap_or("");
+        let mark = if dir.join(pack.file).exists() {
+            "已就绪"
+        } else {
+            "未下载"
+        };
+        println!("{mark:<10} {code:<12} {}", pack.title);
+    }
+    let yomi = if dir.join(models::TTS_YOMI_FILE).exists() {
+        "已就绪"
+    } else {
+        "未下载（自动回退到规则前端）"
+    };
+    println!();
+    println!("神经注音模型（可选）：{yomi}");
 }
 
 /// 进度 / 日志输出：人类走 stderr 的文字，`--json` 时走 stderr 的 JSON 行。
@@ -545,6 +650,143 @@ fn ensure_model(opts: &Opts, ui: &Ui, file: &str) -> Result<(), CliErr> {
     models::download_model(&opts.model_dir, file, &status, || {})
         .map_err(CliErr::fail)?;
     ui.line(&format!("已下载 {}", models::final_name(file)));
+    Ok(())
+}
+
+fn ensure_tts_model(opts: &Opts, ui: &Ui) -> Result<(), CliErr> {
+    let pack = models::tts_voice_file(&opts.voice)
+        .or_else(|| models::tts_voice_file(tts::DEFAULT_VOICE))
+        .ok_or_else(|| CliErr::fail(format!("未知的 TTS 音色：{}", opts.voice)))?;
+    if opts.model_dir.join(pack.file).exists() {
+        return Ok(());
+    }
+    if !opts.download {
+        return Err(CliErr::missing(format!(
+            "缺少音色模型 {}。请先运行桌面端在设置页下载，或加 --download 自动下载。",
+            pack.file
+        )));
+    }
+    ui.line(&format!("下载 {} …", pack.file));
+    let status: models::StatusMap = Default::default();
+    let url = format!("{}/{}", models::TTS_BASE, pack.path);
+    models::download_raw(&opts.model_dir, pack.file, &url, &status, || {})
+        .map_err(CliErr::fail)?;
+    ui.line(&format!("已下载 {}", pack.file));
+    Ok(())
+}
+
+/// 语音合成模式：文本 / .txt / .md → WAV。
+fn run_tts(opts: &Opts, ui: &Ui) -> Result<(), CliErr> {
+    let mut jobs: Vec<(Option<PathBuf>, String)> = Vec::new();
+    if let Some(t) = &opts.text {
+        jobs.push((None, t.clone()));
+    }
+    for f in &opts.files {
+        if !f.exists() {
+            return Err(CliErr::fail(format!("文件不存在：{}", f.display())));
+        }
+        let bytes = std::fs::read(f)
+            .map_err(|e| CliErr::fail(format!("读取 {} 失败：{e}", f.display())))?;
+        jobs.push((Some(f.clone()), String::from_utf8_lossy(&bytes).to_string()));
+    }
+    if jobs.is_empty() {
+        return Err(CliErr::usage(
+            "TTS 模式需要 --text <文本> 或 .txt / .md 文件。",
+        ));
+    }
+
+    let json_mode = opts.json || opts.format.as_deref() == Some("json");
+    let multiple = jobs.len() > 1;
+    if json_mode && opts.output.is_none() {
+        return Err(CliErr::usage(
+            "TTS 模式使用 --json 时请用 -o 指定 WAV 输出路径。",
+        ));
+    }
+    if opts.output.is_none() && multiple {
+        return Err(CliErr::usage("多个输入时请用 -o 指定输出目录。"));
+    }
+
+    ensure_tts_model(opts, ui)?;
+
+    let mut out_paths: Vec<Option<PathBuf>> = Vec::new();
+    if let Some(out) = &opts.output {
+        if multiple || out.is_dir() {
+            std::fs::create_dir_all(out).map_err(|e| {
+                CliErr::fail(format!("无法创建输出目录 {}：{e}", out.display()))
+            })?;
+            for (file, _) in &jobs {
+                let stem = file
+                    .as_ref()
+                    .and_then(|f| f.file_stem())
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "tts".to_string());
+                out_paths.push(Some(out.join(format!("{stem}.wav"))));
+            }
+        } else {
+            out_paths.push(Some(out.clone()));
+        }
+    } else {
+        out_paths = vec![None; jobs.len()];
+    }
+
+    let started = Instant::now();
+    let mut metas: Vec<serde_json::Value> = Vec::new();
+    for (i, (file, text)) in jobs.iter().enumerate() {
+        let name = file
+            .as_ref()
+            .and_then(|f| f.file_name())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "文本".to_string());
+        if multiple {
+            ui.line(&format!("[{}/{}] {name}", i + 1, jobs.len()));
+        }
+        ui.line(&format!("合成 {name} …"));
+        let audio = tts::synth(text, &opts.model_dir, &opts.voice, opts.speed)
+            .map_err(|e| CliErr::fail(format!("{name}：{e}")))?;
+        let duration = audio.len() as f32 / tts::SAMPLE_RATE as f32;
+        let wav = tts::wav_bytes(&audio);
+        match out_paths.get(i).and_then(|p| p.as_ref()) {
+            Some(path) => {
+                std::fs::write(path, &wav).map_err(|e| {
+                    CliErr::fail(format!("写入 {} 失败：{e}", path.display()))
+                })?;
+                ui.line(&format!("已写入 {}", path.display()));
+            }
+            None => {
+                let mut stdout = std::io::stdout().lock();
+                stdout
+                    .write_all(&wav)
+                    .map_err(|e| CliErr::fail(format!("写出 WAV 失败：{e}")))?;
+                let _ = stdout.flush();
+            }
+        }
+        metas.push(serde_json::json!({
+            "ok": true,
+            "file": file.as_ref().map(|f| f.to_string_lossy().to_string()),
+            "output": out_paths
+                .get(i)
+                .and_then(|p| p.as_ref())
+                .map(|p| p.to_string_lossy().to_string()),
+            "voice": opts.voice,
+            "speed": opts.speed,
+            "duration": round3(duration),
+            "sample_rate": tts::SAMPLE_RATE,
+            "samples": audio.len(),
+        }));
+    }
+    if json_mode {
+        let payload = if multiple {
+            serde_json::Value::Array(metas)
+        } else {
+            metas.into_iter().next().unwrap_or(serde_json::Value::Null)
+        };
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    }
+    ui.line(&format!(
+        "完成 {} 段，用时 {}",
+        jobs.len(),
+        fmt_secs(started.elapsed().as_secs_f32())
+    ));
     Ok(())
 }
 

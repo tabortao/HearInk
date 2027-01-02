@@ -1,7 +1,7 @@
 //! 统计页面：累计识别文件数、字数、时长、每日趋势、语言分布与最近记录。
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cpui::{Color, Date, FontWeight, Gradient, IconName, Ui};
 
@@ -22,6 +22,7 @@ pub struct DoneInfo {
 pub enum StatsTab {
     Files,
     Voice,
+    Tts,
     VoiceHistory,
 }
 
@@ -65,6 +66,14 @@ pub struct Stats {
     pub voice_secs: f64,
     voice_langs: BTreeMap<String, u64>,
     voice_days: BTreeMap<String, VoiceDay>,
+
+    // —— 语音合成统计 ——
+    pub tts_count: u64,
+    pub tts_chars: u64,
+    pub tts_secs: f64,
+    pub tts_exports: u64,
+    tts_voices: BTreeMap<String, u64>,
+    tts_days: BTreeMap<String, VoiceDay>,
 }
 
 fn stats_path() -> PathBuf {
@@ -91,6 +100,12 @@ impl Stats {
             voice_secs: 0.0,
             voice_langs: BTreeMap::new(),
             voice_days: BTreeMap::new(),
+            tts_count: 0,
+            tts_chars: 0,
+            tts_secs: 0.0,
+            tts_exports: 0,
+            tts_voices: BTreeMap::new(),
+            tts_days: BTreeMap::new(),
         };
         let Ok(text) = std::fs::read_to_string(stats_path()) else {
             return s;
@@ -160,6 +175,30 @@ impl Stats {
                 }
             }
         }
+        if let Some(tts) = v.get("tts") {
+            let u = |k: &str| tts.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+            let f = |k: &str| tts.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
+            s.tts_count = u("count");
+            s.tts_chars = u("chars");
+            s.tts_secs = f("secs");
+            s.tts_exports = u("exports");
+            if let Some(m) = tts.get("voices").and_then(|x| x.as_object()) {
+                for (k, n) in m {
+                    s.tts_voices.insert(k.clone(), n.as_u64().unwrap_or(0));
+                }
+            }
+            if let Some(m) = tts.get("days").and_then(|x| x.as_object()) {
+                for (k, d) in m {
+                    s.tts_days.insert(
+                        k.clone(),
+                        VoiceDay {
+                            count: d.get("count").and_then(|x| x.as_u64()).unwrap_or(0),
+                            chars: d.get("chars").and_then(|x| x.as_u64()).unwrap_or(0),
+                        },
+                    );
+                }
+            }
+        }
         s
     }
 
@@ -208,6 +247,21 @@ impl Stats {
                 )
             })
             .collect();
+        let tts_voices: serde_json::Map<String, serde_json::Value> = self
+            .tts_voices
+            .iter()
+            .map(|(k, n)| (k.clone(), serde_json::json!(n)))
+            .collect();
+        let tts_days: serde_json::Map<String, serde_json::Value> = self
+            .tts_days
+            .iter()
+            .map(|(k, d)| {
+                (
+                    k.clone(),
+                    serde_json::json!({"count": d.count, "chars": d.chars}),
+                )
+            })
+            .collect();
         let v = serde_json::json!({
             "files": self.files,
             "chars": self.chars,
@@ -223,6 +277,14 @@ impl Stats {
                 "secs": self.voice_secs,
                 "langs": voice_langs,
                 "days": voice_days,
+            },
+            "tts": {
+                "count": self.tts_count,
+                "chars": self.tts_chars,
+                "secs": self.tts_secs,
+                "exports": self.tts_exports,
+                "voices": tts_voices,
+                "days": tts_days,
             },
         });
         if let Ok(text) = serde_json::to_string_pretty(&v) {
@@ -302,13 +364,45 @@ impl Stats {
         self.save();
     }
 
-    pub fn view(&mut self, ui: &mut Ui<'_>, vh: &mut VoiceHistory) {
+    /// 记录一次完成的语音合成（播放或导出）并落盘。
+    pub fn record_tts(&mut self, voice: &str, chars: u64, secs: f32, export: bool) {
+        let today = today_key();
+        self.tts_count += 1;
+        self.tts_chars += chars;
+        self.tts_secs += secs as f64;
+        if export {
+            self.tts_exports += 1;
+        }
+        let voice = if voice.is_empty() {
+            tr("未知")
+        } else {
+            voice.to_string()
+        };
+        *self.tts_voices.entry(voice).or_insert(0) += 1;
+        let d = self.tts_days.entry(today).or_default();
+        d.count += 1;
+        d.chars += chars;
+        self.save();
+    }
+
+    pub fn clear_tts(&mut self) {
+        self.tts_count = 0;
+        self.tts_chars = 0;
+        self.tts_secs = 0.0;
+        self.tts_exports = 0;
+        self.tts_voices.clear();
+        self.tts_days.clear();
+        self.save();
+    }
+
+    pub fn view(&mut self, ui: &mut Ui<'_>, vh: &mut VoiceHistory, model_dir: &Path) {
         let mut clear = false;
         ui.column().w_fill().h_fill().gap(12).children(|ui| {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
                 for (tab, label) in [
                     (StatsTab::Files, tr("文件识别")),
                     (StatsTab::Voice, tr("语音输入")),
+                    (StatsTab::Tts, tr("语音合成")),
                 ] {
                     let b = ui.button(label);
                     let b = if self.tab == tab { b.primary() } else { b.ghost() };
@@ -337,13 +431,15 @@ impl Stats {
             match self.tab {
                 StatsTab::Files => self.view_files(ui, &mut clear),
                 StatsTab::Voice => self.view_voice(ui, &mut clear),
-                StatsTab::VoiceHistory => vh.view(ui),
+                StatsTab::Tts => self.view_tts(ui, &mut clear),
+                StatsTab::VoiceHistory => vh.view(ui, model_dir),
             }
         });
         if clear {
             match self.tab {
                 StatsTab::Files => self.clear(),
                 StatsTab::Voice => self.clear_voice(),
+                StatsTab::Tts => self.clear_tts(),
                 StatsTab::VoiceHistory => {}
             }
         }
@@ -824,6 +920,254 @@ impl Stats {
                     .button(tr("清空语音统计"))
                     .danger()
                     .disabled(self.voice_count == 0)
+                    .clicked()
+                {
+                    *clear = true;
+                }
+            });
+        });
+    }
+
+    fn view_tts(&mut self, ui: &mut Ui<'_>, clear: &mut bool) {
+        let dark = ui.theme().is_dark();
+        let (hero_a, hero_b) = if dark {
+            (0x131316, 0x27272a)
+        } else {
+            (0x3b82f6, 0x7c5cfc)
+        };
+        let (bar_a, bar_b) = if dark {
+            (0x3f3f46, 0x71717a)
+        } else {
+            (0x7c5cfc, 0x3b82f6)
+        };
+        let on_hero = if dark { 0xf4f4f5 } else { 0xffffff };
+        let on_hero_soft = if dark { 0xa1a1aa } else { 0xdbeafe };
+        let today = today_key();
+        let today_day = self.tts_days.get(&today).cloned().unwrap_or_default();
+
+        ui.scroll().w_fill().h_fill().gap(14).children(|ui| {
+            // —— 顶部渐变总览 ——
+            ui.column()
+                .w_fill()
+                .gap(6)
+                .p(20)
+                .rounded_lg()
+                .bg_gradient(Gradient::linear(
+                    120.0,
+                    Color::hex(hero_a),
+                    Color::hex(hero_b),
+                ))
+                .children(|ui| {
+                    ui.text(tr("语音合成统计"))
+                        .text_size(20)
+                        .font_weight(FontWeight(700))
+                        .text_color(Color::hex(on_hero));
+                    ui.text(t(
+                        "共 {} 次合成 · 累计 {} 字 · 音频时长 {}",
+                        &[
+                            &self.tts_count.to_string(),
+                            &self.tts_chars.to_string(),
+                            &crate::export::display_ts(self.tts_secs as f32),
+                        ],
+                    ))
+                    .text_color(Color::hex(on_hero_soft));
+                    ui.row().gap(28).children(|ui| {
+                        for (label, value) in [
+                            (tr("合成次数"), self.tts_count.to_string()),
+                            (tr("合成字数"), self.tts_chars.to_string()),
+                            (
+                                tr("音频时长"),
+                                crate::export::display_ts(self.tts_secs as f32),
+                            ),
+                            (tr("导出次数"), self.tts_exports.to_string()),
+                        ] {
+                            ui.column().gap(2).children(|ui| {
+                                ui.text(label)
+                                    .text_sm()
+                                    .text_color(Color::hex(on_hero_soft));
+                                ui.text(value)
+                                    .text_size(24)
+                                    .font_weight(FontWeight(700))
+                                    .text_color(Color::hex(on_hero));
+                            });
+                        }
+                    });
+                });
+
+            // —— 指标卡片 ——
+            ui.row().w_fill().gap(12).children(|ui| {
+                let avg_chars = self.tts_chars.checked_div(self.tts_count).unwrap_or(0);
+                let avg_time = if self.tts_count > 0 {
+                    (self.tts_secs / self.tts_count as f64) as f32
+                } else {
+                    0.0
+                };
+                let cps = if self.tts_secs > 0.0 {
+                    format!("{:.1}", self.tts_chars as f64 / self.tts_secs)
+                } else {
+                    "-".to_string()
+                };
+                for (title, value, hint) in [
+                    (
+                        tr("平均字数"),
+                        avg_chars.to_string(),
+                        tr("每次合成的平均字数"),
+                    ),
+                    (
+                        tr("平均时长"),
+                        crate::export::display_ts(avg_time),
+                        tr("每次合成的平均音频长度"),
+                    ),
+                    (tr("合成语速"), cps, tr("每秒合成的平均字数")),
+                    (
+                        tr("使用音色"),
+                        self.tts_voices.len().to_string(),
+                        tr("已使用的不同音色数"),
+                    ),
+                ] {
+                    ui.column()
+                        .w_fill()
+                        .gap(4)
+                        .p(14)
+                        .rounded_md()
+                        .bg_surface()
+                        .bordered()
+                        .children(|ui| {
+                            ui.text(title).text_sm().muted();
+                            ui.text(value).text_size(20).font_weight(FontWeight(600));
+                            ui.text(hint).text_sm().muted();
+                        });
+                }
+            });
+
+            // —— 最近 7 天趋势 ——
+            ui.column()
+                .w_fill()
+                .gap(10)
+                .p(16)
+                .rounded_lg()
+                .bg_surface()
+                .bordered()
+                .children(|ui| {
+                    ui.text(tr("最近 7 天合成字数")).font_weight(FontWeight(600));
+                    let today = Date::today();
+                    let keys: Vec<(String, String, u64)> = (-6..=0)
+                        .map(|i| {
+                            let d = today.add_days(i);
+                            let key = format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day());
+                            let label = format!("{}/{}", d.month(), d.day());
+                            let chars = self.tts_days.get(&key).map(|d| d.chars).unwrap_or(0);
+                            (key, label, chars)
+                        })
+                        .collect();
+                    let max = keys.iter().map(|k| k.2).max().unwrap_or(0).max(1);
+                    ui.row()
+                        .w_fill()
+                        .h(170)
+                        .gap(18)
+                        .items_end()
+                        .justify_center()
+                        .children(|ui| {
+                            for (_, label, chars) in &keys {
+                                let h = 6.0 + 110.0 * (*chars as f32 / max as f32);
+                                ui.column()
+                                    .w(56)
+                                    .gap(4)
+                                    .items_center()
+                                    .children(|ui| {
+                                        ui.text(chars.to_string()).text_sm().muted();
+                                        ui.column()
+                                            .w(26)
+                                            .h(h)
+                                            .rounded_sm()
+                                            .bg_gradient(Gradient::linear(
+                                                180.0,
+                                                Color::hex(bar_a),
+                                                Color::hex(bar_b),
+                                            ));
+                                        ui.text(label).text_sm().muted();
+                                    });
+                            }
+                        });
+                });
+
+            // —— 音色分布 + 近 7 天概况 ——
+            ui.row().w_fill().gap(12).items_start().children(|ui| {
+                ui.column()
+                    .w_fill()
+                    .gap(8)
+                    .p(16)
+                    .rounded_lg()
+                    .bg_surface()
+                    .bordered()
+                    .children(|ui| {
+                        ui.text(tr("音色分布")).font_weight(FontWeight(600));
+                        if self.tts_voices.is_empty() {
+                            ui.text(tr("还没有语音合成记录")).muted().text_sm();
+                        }
+                        let total: u64 = self.tts_voices.values().sum::<u64>().max(1);
+                        let mut list: Vec<(&String, &u64)> = self.tts_voices.iter().collect();
+                        list.sort_by(|a, b| b.1.cmp(a.1));
+                        for (code, n) in list {
+                            let label = crate::models::TTS_VOICES
+                                .iter()
+                                .find(|v| v.file.contains(&format!("-{code}-")))
+                                .map(|v| tr(v.title))
+                                .unwrap_or_else(|| code.clone());
+                            ui.column().gap(4).children(|ui| {
+                                ui.row().w_fill().justify_between().children(|ui| {
+                                    ui.text(label).text_sm();
+                                    ui.text(if crate::ui::i18n::is_en() {
+                                        format!("{n}× · {:.0}%", *n as f64 * 100.0 / total as f64)
+                                    } else {
+                                        format!("{n} 次 · {:.0}%", *n as f64 * 100.0 / total as f64)
+                                    })
+                                    .text_sm()
+                                    .muted();
+                                });
+                                ui.progress(Some(*n as f64 / total as f64));
+                            });
+                        }
+                    });
+
+                ui.column()
+                    .w_fill()
+                    .gap(8)
+                    .p(16)
+                    .rounded_lg()
+                    .bg_surface()
+                    .bordered()
+                    .children(|ui| {
+                        ui.text(tr("最近 7 天概况")).font_weight(FontWeight(600));
+                        let today = Date::today();
+                        let (mut week_count, mut week_chars) = (0u64, 0u64);
+                        for i in -6..=0 {
+                            let d = today.add_days(i);
+                            let key = format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day());
+                            if let Some(day) = self.tts_days.get(&key) {
+                                week_count += day.count;
+                                week_chars += day.chars;
+                            }
+                        }
+                        for (label, value) in [
+                            (tr("今日次数"), today_day.count.to_string()),
+                            (tr("今日字数"), today_day.chars.to_string()),
+                            (tr("近 7 天次数"), week_count.to_string()),
+                            (tr("近 7 天字数"), week_chars.to_string()),
+                        ] {
+                            ui.row().w_fill().justify_between().children(|ui| {
+                                ui.text(label).text_sm().muted();
+                                ui.text(value).text_sm().font_weight(FontWeight(500));
+                            });
+                        }
+                    });
+            });
+
+            ui.row().w_fill().justify_end().children(|ui| {
+                if ui
+                    .button(tr("清空合成统计"))
+                    .danger()
+                    .disabled(self.tts_count == 0)
                     .clicked()
                 {
                     *clear = true;

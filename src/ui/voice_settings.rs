@@ -1,6 +1,7 @@
 //! 设置页「语音输入」区块：开关、触发方式、快捷键、静音阈值、麦克风、浮窗与输出选项。
 
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 
 use cpui::Ui;
 
@@ -16,7 +17,7 @@ pub struct VoiceUi {
     pub hotkey: Hotkey,
     pub hotkey_text: String,
     pub recording: bool,
-    pub rec_rx: Receiver<Hotkey>,
+    pub rec_rx: Arc<Mutex<Receiver<Hotkey>>>,
     pub silence_ms: u32,
     pub hold_ms: u32,
     pub device: Option<String>,
@@ -31,7 +32,7 @@ pub struct VoiceUi {
 }
 
 impl VoiceUi {
-    pub fn new(cfg: &Config, rec_rx: Receiver<Hotkey>) -> Self {
+    pub fn new(cfg: &Config, rec_rx: Arc<Mutex<Receiver<Hotkey>>>) -> Self {
         // 旧版本默认 Alt+Space 迁移为新的默认快捷键右 Alt
         let saved = cfg
             .voice_hotkey
@@ -94,7 +95,11 @@ impl VoiceUi {
 
     /// 收集录制器返回的新快捷键。
     pub fn poll_recording(&mut self) {
-        if let Ok(hk) = self.rec_rx.try_recv() {
+        if !self.recording {
+            return;
+        }
+        let got = self.rec_rx.lock().unwrap().try_recv().ok();
+        if let Some(hk) = got {
             self.hotkey = hk;
             self.hotkey_text = hotkey::format(&hk);
             self.recording = false;

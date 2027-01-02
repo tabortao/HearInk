@@ -579,6 +579,26 @@ impl Workbench {
                     ui.copy_text(text);
                     self.notice = Some((tr("已复制全部文本到剪贴板"), false));
                 }
+                let playing = crate::tts::is_active();
+                let read_label = if playing { tr("停止朗读") } else { tr("朗读") };
+                if ui.button(read_label).disabled(!has).clicked() {
+                    if playing {
+                        crate::tts::stop();
+                    } else {
+                        let cfg = crate::ui::load_config();
+                        let voice = cfg.tts_voice.unwrap_or_default();
+                        let speed = cfg.tts_speed.unwrap_or(crate::tts::DEFAULT_SPEED);
+                        let text = export::to_txt(&self.segments, self.keep_paragraphs);
+                        let pack = models::tts_voice_file(&voice)
+                            .or_else(|| models::tts_voice_file(crate::tts::DEFAULT_VOICE));
+                        match pack {
+                            Some(p) if !model_dir.join(p.file).exists() => {
+                                go_settings = Some(p.file.to_string());
+                            }
+                            _ => crate::tts::speak(&text, model_dir, &voice, speed),
+                        }
+                    }
+                }
                 ui.checkbox(&mut self.keep_paragraphs, tr("TXT 保留分段"));
             });
 

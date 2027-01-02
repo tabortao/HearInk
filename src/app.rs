@@ -11,6 +11,7 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::ui::i18n::{self, tr};
+use crate::ui::tts::TtsPage;
 use crate::ui::voice_history::VoiceHistory;
 use crate::ui::voice_settings::VoiceUi;
 use crate::ui::voice_window::Overlay;
@@ -21,6 +22,7 @@ use crate::voice::hotkey::{self, Hotkey};
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
     Workbench,
+    Tts,
     Settings,
     Stats,
     About,
@@ -31,6 +33,7 @@ enum TrayEv {
     Show,
     Settings,
     Voice,
+    StopTts,
     Quit,
 }
 
@@ -99,6 +102,20 @@ pub struct HearInk {
     hotkey_held: bool,
     /// 可用麦克风列表
     voice_devices: Vec<String>,
+
+    // —— 语音合成 ——
+    /// 「语音合成」页面状态
+    tts_page: TtsPage,
+    /// 划词朗读全局热键（None 为禁用）
+    tts_hotkey: Option<Hotkey>,
+    /// 划词朗读热键当前是否按下（防重复触发）
+    tts_held: bool,
+    /// 默认音色代号
+    tts_voice: String,
+    /// 默认语速
+    tts_speed: f32,
+    /// 上次重新读取 TTS 配置的时间
+    tts_prefs_at: std::time::Instant,
 }
 
 impl Default for HearInk {
@@ -120,6 +137,7 @@ impl HearInk {
 
         let (vkey_tx, vkey_rx) = channel::<hotkey::KeyEv>();
         let (vrec_tx, vrec_rx) = channel::<Hotkey>();
+        let vrec_rx = Arc::new(Mutex::new(vrec_rx));
         let vrecording = Arc::new(AtomicBool::new(false));
         let vkey_wake: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
         let vhotkey = {
@@ -131,14 +149,28 @@ impl HearInk {
             });
             hotkey::spawn(vkey_tx, vrec_tx.clone(), vrecording.clone(), wake).ok()
         };
-        let voice_ui = VoiceUi::new(&cfg, vrec_rx);
+        let voice_ui = VoiceUi::new(&cfg, vrec_rx.clone());
         let voice_devices = voice::capture::input_devices();
         let voice_shared = voice::Shared::new();
+        let tts_voice = cfg.tts_voice.clone().unwrap_or_default();
+        let tts_speed = cfg
+            .tts_speed
+            .unwrap_or(crate::tts::DEFAULT_SPEED);
+        let tts_hotkey_spec = cfg
+            .tts_hotkey
+            .clone()
+            .unwrap_or_else(|| "Ctrl+Alt+S".to_string());
+        let tts_hotkey = if tts_hotkey_spec.trim().is_empty() {
+            None
+        } else {
+            hotkey::parse(tts_hotkey_spec.trim())
+        };
         let mut me = Self {
             page: Page::Workbench,
             wb: Workbench::new(),
+            tts_page: TtsPage::new(),
             vh: VoiceHistory::new(),
-            st: Settings::new(cfg),
+            st: Settings::new(cfg, vrec_rx),
             stats: Stats::load(),
             toast: None,
             icon,
@@ -170,6 +202,11 @@ impl HearInk {
             ptt_active: false,
             hotkey_held: false,
             voice_devices,
+            tts_hotkey,
+            tts_held: false,
+            tts_voice,
+            tts_speed,
+            tts_prefs_at: std::time::Instant::now(),
         };
         let _ = &mut me.voice_ui;
         me
@@ -189,10 +226,12 @@ impl HearInk {
         let show = MenuItem::with_id("show", tr("显示页面"), true, None);
         let settings = MenuItem::with_id("settings", tr("设置"), true, None);
         let voice = MenuItem::with_id("voice", tr("启用 / 停用语音输入"), true, None);
+        let stop_tts = MenuItem::with_id("stop_tts", tr("停止朗读"), true, None);
         let quit = MenuItem::with_id("quit", tr("退出"), true, None);
         let _ = menu.append(&show);
         let _ = menu.append(&settings);
         let _ = menu.append(&voice);
+        let _ = menu.append(&stop_tts);
         let _ = menu.append(&quit);
 
         // tray-icon 设置了 handler 后就不再往 receiver 通道发事件，所以自己建一条通道转发。
@@ -218,6 +257,7 @@ impl HearInk {
                 "show" => TrayEv::Show,
                 "settings" => TrayEv::Settings,
                 "voice" => TrayEv::Voice,
+                "stop_tts" => TrayEv::StopTts,
                 "quit" => TrayEv::Quit,
                 _ => return,
             };
@@ -326,6 +366,25 @@ impl HearInk {
         self.auto_active || self.ptt_active || self.overlay_open
     }
 
+    /// 重新读取配置里的 TTS 默认音色、语速与划词朗读热键。
+    fn reload_tts_prefs(&mut self) {
+        if self.tts_prefs_at.elapsed() < std::time::Duration::from_secs(1) {
+            return;
+        }
+        self.tts_prefs_at = std::time::Instant::now();
+        let cfg = ui::load_config();
+        self.tts_voice = cfg.tts_voice.unwrap_or_default();
+        self.tts_speed = cfg.tts_speed.unwrap_or(crate::tts::DEFAULT_SPEED);
+        let spec = cfg
+            .tts_hotkey
+            .unwrap_or_else(|| "Ctrl+Alt+S".to_string());
+        self.tts_hotkey = if spec.trim().is_empty() {
+            None
+        } else {
+            hotkey::parse(spec.trim())
+        };
+    }
+
     fn handle_voice(&mut self, app: &mut AppControl<'_>) {
         let kevs: Vec<hotkey::KeyEv> = self.vkey_rx.try_iter().collect();
         for ev in kevs {
@@ -336,6 +395,53 @@ impl HearInk {
                     }
                 }
                 hotkey::KeyEv::Combo(ev, down) => {
+                    // 全局划词朗读热键
+                    if let Some(hk) = self.tts_hotkey {
+                        if down {
+                            if !self.tts_held && hk.matches_down(&ev) {
+                                self.tts_held = true;
+                                if crate::tts::is_active() {
+                                    crate::tts::stop();
+                                } else {
+                                    let dir = self.st.model_dir.clone();
+                                    let voice = self.tts_voice.clone();
+                                    let speed = self.tts_speed;
+                                    std::thread::spawn(move || {
+                                        match crate::tts::selection::capture_selected_text() {
+                                            Ok(text) => {
+                                                let pack = crate::models::tts_voice_file(&voice)
+                                                    .or_else(|| {
+                                                        crate::models::tts_voice_file(
+                                                            crate::tts::DEFAULT_VOICE,
+                                                        )
+                                                    });
+                                                if let Some(p) = pack
+                                                    && !dir.join(p.file).exists()
+                                                {
+                                                    crate::tts::set_notice(
+                                                        crate::ui::i18n::t(
+                                                            "缺少音色模型 {}，请先在设置页下载",
+                                                            &[p.file],
+                                                        ),
+                                                        true,
+                                                    );
+                                                    crate::tts::wake();
+                                                    return;
+                                                }
+                                                crate::tts::speak(&text, &dir, &voice, speed);
+                                            }
+                                            Err(e) => {
+                                                crate::tts::set_notice(e, true);
+                                                crate::tts::wake();
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        } else if hk.releases(&ev) {
+                            self.tts_held = false;
+                        }
+                    }
                     if !self.voice_ui.enabled {
                         self.hotkey_held = false;
                         continue;
@@ -431,6 +537,12 @@ impl App for HearInk {
         let waker = ui.waker();
         if let Ok(mut g) = self.vkey_wake.lock() && g.is_none() {
             *g = Some(waker.clone());
+            let slot = self.vkey_wake.clone();
+            crate::tts::set_waker(Arc::new(move || {
+                if let Ok(g) = slot.lock() && let Some(w) = g.as_ref() {
+                    w.wake();
+                }
+            }));
         }
         if ui.window() == Window::named("voice") {
             self.render_overlay(ui);
@@ -463,18 +575,45 @@ impl App for HearInk {
         if let Some(n) = self.wb.notice.take() {
             self.toast = Some(n);
         }
+        if let Some(n) = crate::tts::take_notice() {
+            self.toast = Some(n);
+        }
+        for st in crate::tts::take_stats() {
+            self.stats.record_tts(&st.voice, st.chars, st.secs, st.export);
+        }
+        if self.page != Page::Settings {
+            self.st.cancel_tts_recording();
+        }
 
-        // 拖入音频文件
+        // 拖入文件：音频进工作台，.txt / .md 进语音合成
         let dropped: Vec<std::path::PathBuf> = ui.dropped_files().to_vec();
         if !dropped.is_empty() {
-            match dropped.into_iter().find(|p| is_audio_path(p)) {
-                Some(path) => {
-                    self.page = Page::Workbench;
-                    self.wb.load_file(path, waker.clone());
+            if let Some(path) = dropped.iter().find(|p| is_audio_path(p)).cloned() {
+                self.page = Page::Workbench;
+                self.wb.load_file(path, waker.clone());
+            } else if let Some(path) = dropped
+                .iter()
+                .find(|p| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| {
+                            let e = e.to_ascii_lowercase();
+                            e == "txt" || e == "md"
+                        })
+                        .unwrap_or(false)
+                })
+                .cloned()
+            {
+                self.page = Page::Tts;
+                match self.tts_page.load_file(&path) {
+                    Ok(()) => {}
+                    Err(e) => self.toast = Some((e, true)),
                 }
-                None => {
-                    self.toast = Some((tr("拖入的文件不是支持的音频 / 视频格式"), true));
-                }
+            } else {
+                self.toast = Some((
+                    tr("拖入的文件不是支持的音频 / 视频或文本格式"),
+                    true,
+                ));
             }
         }
 
@@ -501,8 +640,9 @@ impl App for HearInk {
                             ui.text("HearInk").font_weight(cpui::FontWeight(700)).text_size(17);
                         }
                     });
-                    let items: [(Page, String, IconName); 4] = [
+                    let items: [(Page, String, IconName); 5] = [
                         (Page::Workbench, tr("工作台"), IconName::Mic),
+                        (Page::Tts, tr("语音合成"), IconName::Volume),
                         (Page::Stats, tr("统计"), IconName::Diagram),
                         (Page::Settings, tr("设置"), IconName::Settings),
                         (Page::About, tr("关于"), IconName::Info),
@@ -569,6 +709,7 @@ impl App for HearInk {
                     let maximized = ui.window_maximized();
                     let title = match self.page {
                         Page::Workbench => tr("工作台"),
+                        Page::Tts => tr("语音合成"),
                         Page::Settings => tr("设置"),
                         Page::Stats => tr("统计"),
                         Page::About => tr("关于"),
@@ -602,6 +743,13 @@ impl App for HearInk {
                                 self.st.start_download(&file, waker.clone());
                             }
                         }
+                        Page::Tts => {
+                            if let Some(file) = self.tts_page.view(ui, &self.st.model_dir) {
+                                self.page = Page::Settings;
+                                self.st.tab = crate::ui::settings::SettingsTab::Tts;
+                                self.st.start_download(&file, waker.clone());
+                            }
+                        }
                         Page::Settings => {
                             let shared = self.voice_shared.clone();
                             let v = Some((
@@ -612,7 +760,7 @@ impl App for HearInk {
                             self.st.view(ui, &waker, v);
                         }
                         Page::Stats => {
-                            self.stats.view(ui, &mut self.vh);
+                            self.stats.view(ui, &mut self.vh, &self.st.model_dir);
                         }
                         Page::About => {
                             about::view(ui);
@@ -670,6 +818,7 @@ impl App for HearInk {
         if self.voice_ui.enabled && self.voice.is_none() {
             self.start_voice(app.waker());
         }
+        self.reload_tts_prefs();
         self.handle_voice(app);
         if self.show_flag.swap(false, Ordering::SeqCst) {
             app.show_window(Window::MAIN);
@@ -705,6 +854,9 @@ impl App for HearInk {
                         tr("语音输入已停用")
                     };
                     self.toast = Some((msg, false));
+                }
+                TrayEv::StopTts => {
+                    crate::tts::stop();
                 }
                 TrayEv::Quit => {
                     self.tray = None;

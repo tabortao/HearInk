@@ -15,6 +15,49 @@ pub const VAD_FINAL: &str = "silero_vad.onnx";
 pub const LID_FILE: &str = "tinylid.bin.gz";
 pub const LID_FINAL: &str = "tinylid.bin";
 
+/// mili-tts 模型基址（Hugging Face v0.2.0，原始 GGUF 无需解压）。
+pub const TTS_BASE: &str = "https://huggingface.co/kevinzhow/mili-tts/resolve/v0.2.0";
+pub const TTS_YOMI_FILE: &str = "mili-yomi-zh-q8_0.gguf";
+pub const TTS_YOMI_PATH: &str = "mili-yomi-zh/mili-yomi-zh-q8_0.gguf";
+
+pub struct TtsPack {
+    pub file: &'static str,
+    pub path: &'static str,
+    pub title: &'static str,
+}
+
+/// 内置中文音色（Q8_0）。
+pub const TTS_VOICES: &[TtsPack] = &[
+    TtsPack {
+        file: "mili-tts-zh-suqing-q8_0.gguf",
+        path: "mili-tts-zh/mili-tts-zh-suqing-q8_0.gguf",
+        title: "素晴（女声）",
+    },
+    TtsPack {
+        file: "mili-tts-zh-linxi-q8_0.gguf",
+        path: "mili-tts-zh/mili-tts-zh-linxi-q8_0.gguf",
+        title: "林溪（女声）",
+    },
+    TtsPack {
+        file: "mili-tts-zh-luchuan-q8_0.gguf",
+        path: "mili-tts-zh/mili-tts-zh-luchuan-q8_0.gguf",
+        title: "陆川（男声）",
+    },
+];
+
+/// 音色代号 → 模型文件。
+pub fn tts_voice_file(voice: &str) -> Option<&'static TtsPack> {
+    TTS_VOICES.iter().find(|v| v.file.contains(&format!("-{voice}-")))
+}
+
+/// 本地文件名 → Hugging Face 仓库内的相对路径。
+pub fn tts_repo_path(file: &str) -> Option<&'static str> {
+    if file == TTS_YOMI_FILE {
+        return Some(TTS_YOMI_PATH);
+    }
+    TTS_VOICES.iter().find(|v| v.file == file).map(|v| v.path)
+}
+
 /// 一个语言包：`.tzf.gz` 文件名、中文名、覆盖的语种代码。
 pub struct Pack {
     pub file: &'static str,
@@ -319,6 +362,69 @@ pub fn download_model(
             std::io::copy(&mut gz, &mut o).map_err(|e| format!("解压失败：{e}"))?;
         }
         std::fs::rename(&tmp_out, &final_path).map_err(|e| format!("保存模型失败：{e}"))?;
+        Ok(())
+    })();
+
+    match result {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&part);
+            status.lock().unwrap().remove(file);
+            Ok(final_path)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            if let Some(st) = status.lock().unwrap().get_mut(file) {
+                st.phase = DlPhase::Failed(e.clone());
+            }
+            Err(e)
+        }
+    }
+}
+
+/// 下载原始文件（不压缩、不解压，如 `.gguf` 模型）到 `dir`。进度写入 `status`。
+pub fn download_raw(
+    dir: &Path,
+    file: &str,
+    url: &str,
+    status: &StatusMap,
+    on_progress: impl Fn(),
+) -> Result<PathBuf, String> {
+    let final_path = dir.join(file);
+    if final_path.exists() {
+        return Ok(final_path);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建模型目录：{e}"))?;
+
+    let resp = agent()
+        .get(url)
+        .call()
+        .map_err(|e| format!("下载 {file} 失败：{e}"))?;
+    let total = resp.body().content_length();
+    status.lock().unwrap().insert(
+        file.to_string(),
+        DlState { downloaded: 0, total, phase: DlPhase::Downloading },
+    );
+
+    let part = dir.join(format!("{file}.part"));
+    let result = (|| -> Result<(), String> {
+        let mut reader = resp.into_body().into_reader();
+        let mut out = File::create(&part).map_err(|e| format!("无法写入文件：{e}"))?;
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut done: u64 = 0;
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| format!("下载中断：{e}"))?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n]).map_err(|e| format!("写入失败：{e}"))?;
+            done += n as u64;
+            if let Some(st) = status.lock().unwrap().get_mut(file) {
+                st.downloaded = done;
+            }
+            on_progress();
+        }
+        drop(out);
+        std::fs::rename(&part, &final_path).map_err(|e| format!("保存模型失败：{e}"))?;
         Ok(())
     })();
 

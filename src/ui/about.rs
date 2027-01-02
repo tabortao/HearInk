@@ -43,7 +43,7 @@ pub fn view(ui: &mut Ui<'_>) {
                         ui.text(format!("v{}", env!("CARGO_PKG_VERSION")))
                             .text_color(Color::hex(on_hero_soft));
                     });
-                    ui.text(tr("离线音视频转文字 · 字幕生成 · 全局语音输入"))
+                    ui.text(tr("离线音视频转文字 · 字幕生成 · 全局语音输入 · 中文语音合成"))
                         .text_color(Color::hex(on_hero));
                     ui.text(tr("本地推理，不上传任何音频 · 不依赖 ffmpeg · 纯 Rust 实现"))
                         .text_sm()
@@ -65,7 +65,9 @@ pub fn view(ui: &mut Ui<'_>) {
             ),
             (tr("自动语种检测"), tr("一键判断语种并选用对应语言包，支持多语言切换。")),
             (tr("流式字幕"), tr("识别过程实时逐句输出，带时间戳，可随时停止。")),
+            (tr("离线语音合成"), tr("纯本地中文朗读，支持多音色、语速调节、流式播放与导出 WAV。")),
             (tr("多格式导出"), tr("一键导出 SRT 字幕、TXT 纯文本与 Markdown。")),
+            (tr("划词朗读"), tr("选中任意窗口文字按下热键即可朗读，不抢占焦点。")),
             (tr("统计与主题"), tr("识别数据一目了然，浅色 / 深色主题随心切换。")),
         ];
         for chunk in features.chunks(4) {
@@ -131,6 +133,18 @@ pub fn view(ui: &mut Ui<'_>) {
                         ),
                         (tr("cpui — 纯 Rust 桌面界面框架"), "https://github.com/DEEIX-AI/cpui"),
                         (tr("Silero VAD — 语音活动检测"), "https://github.com/snakers4/silero-vad"),
+                        (
+                            tr("mili-tts — 离线中文语音合成模型与前端"),
+                            "https://github.com/kevinzhow/mili-tts",
+                        ),
+                        (
+                            tr("chibi-runtime / chibi-tts — 纯 Rust 语音合成推理"),
+                            "https://github.com/simulacra-inc/chibi-runtime",
+                        ),
+                        (
+                            tr("zh_frontend — 中文前端（分词与注音）"),
+                            "https://github.com/kevinzhow/mili-tts",
+                        ),
                     ] {
                         if ui.button(name).ghost().clicked() {
                             open_url(url);

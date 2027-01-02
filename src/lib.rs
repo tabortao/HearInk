@@ -5,6 +5,7 @@ pub mod asr;
 pub mod export;
 pub mod models;
 pub mod single;
+pub mod tts;
 pub mod ui;
 pub mod voice;
 

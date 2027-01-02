@@ -4,6 +4,7 @@ pub mod about;
 pub mod i18n;
 pub mod settings;
 pub mod stats;
+pub mod tts;
 pub mod voice_history;
 pub mod voice_settings;
 pub mod voice_window;
@@ -91,6 +92,14 @@ pub struct Config {
     pub voice_preview: Option<bool>,
     pub voice_strip_punct: Option<bool>,
     pub voice_restore_clipboard: Option<bool>,
+
+    // —— 语音合成（TTS）——
+    /// 默认音色代号：suqing / linxi / luchuan
+    pub tts_voice: Option<String>,
+    /// 语速（0.25–4.0，默认 1.0）
+    pub tts_speed: Option<f32>,
+    /// 全局划词朗读热键；空字符串表示禁用
+    pub tts_hotkey: Option<String>,
 }
 
 fn config_path() -> PathBuf {
@@ -126,6 +135,9 @@ pub fn load_config() -> Config {
         voice_preview: v.get("voice_preview").and_then(|b| b.as_bool()),
         voice_strip_punct: v.get("voice_strip_punct").and_then(|b| b.as_bool()),
         voice_restore_clipboard: v.get("voice_restore_clipboard").and_then(|b| b.as_bool()),
+        tts_voice: v.get("tts_voice").and_then(|s| s.as_str()).map(str::to_string),
+        tts_speed: v.get("tts_speed").and_then(|n| n.as_f64()).map(|n| n as f32),
+        tts_hotkey: v.get("tts_hotkey").and_then(|s| s.as_str()).map(str::to_string),
     }
 }
 
@@ -182,6 +194,9 @@ pub fn save_config(cfg: &Config) {
         "voice_preview": cfg.voice_preview,
         "voice_strip_punct": cfg.voice_strip_punct,
         "voice_restore_clipboard": cfg.voice_restore_clipboard,
+        "tts_voice": cfg.tts_voice,
+        "tts_speed": cfg.tts_speed,
+        "tts_hotkey": cfg.tts_hotkey,
     });
     if let Ok(text) = serde_json::to_string_pretty(&v) {
         let _ = std::fs::write(path, text);
